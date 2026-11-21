@@ -104,7 +104,7 @@ class _ServerPageState extends State<ServerPage> {
                       _row('मॉडल', 'Cydonia 24B v4.3'),
                       if (st.tps != null) _row('गति', '${st.tps!.toStringAsFixed(1)} टोकन/सेकंड'),
                       if (st.online && st.startedAt != null) _row('चालू हुआ', _fmt(st.startedAt)),
-                      if (st.busy && st.nudges > 0) _row('कतार में धक्के', '${st.nudges}/6'),
+                      if (st.busy && st.nudges > 0) _row('कतार में धक्के', '${st.nudges}/3'),
                       if (st.lastError != null)
                         Padding(
                           padding: const EdgeInsets.only(top: 8),

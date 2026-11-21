@@ -80,13 +80,15 @@ async function status() {
   const active = ["queued", "starting", "online"].includes(row.status);
   const finished = /COMPLETE|ERROR|CANCEL/.test(kaggleStatus);
   const wakeAge = row.wake_at ? (Date.now() - Date.parse(row.wake_at)) / 1000 : 1e9;
+  const sinceWrite = row.updated_at ? (Date.now() - Date.parse(row.updated_at)) / 1000 : 1e9;
 
   if (active && finished && wakeAge > 60) {
     await setStatus({ status: "offline", base_url: null, desired_state: "sleep",
       last_error: row.status === "online" ? null : `Kaggle: ${kaggleStatus}` });
     row = await getStatusRow();
   } else if (row.status === "queued" && row.desired_state === "awake" && kaggleStatus === "QUEUED"
-             && wakeAge > 45 * (row.nudges + 1) && row.nudges < 6) {
+             && sinceWrite > 180 * (row.nudges + 1) && row.nudges < 3) {
+    // पिछले धक्के से 3, 6, 9 मिनट बाद — अधिकतम 3 (बार-बार re-push से कतार में जगह खो सकती है)
     // अनुभव: कतार में अटके kernel का नया संस्करण भेजने पर GPU तुरंत मिल जाता है
     await saveAndRunKernel();
     await setStatus({ nudges: row.nudges + 1 });
