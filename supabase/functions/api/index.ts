@@ -73,7 +73,8 @@ async function status() {
   let row = await getStatusRow();
   let kaggleStatus = "UNKNOWN";
   try {
-    kaggleStatus = (await kaggle("GetKernelSessionStatus", { userName: KAGGLE_USER, kernelSlug: KERNEL_SLUG })).status ?? "UNKNOWN";
+    // proto JSON में default enum (QUEUED) छोड़ दिया जाता है, इसलिए {} का मतलब QUEUED
+    kaggleStatus = (await kaggle("GetKernelSessionStatus", { userName: KAGGLE_USER, kernelSlug: KERNEL_SLUG })).status ?? "QUEUED";
   } catch (_) { /* अनदेखा */ }
 
   const active = ["queued", "starting", "online"].includes(row.status);
