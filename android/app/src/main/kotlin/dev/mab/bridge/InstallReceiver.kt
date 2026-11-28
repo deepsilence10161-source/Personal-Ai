@@ -15,7 +15,6 @@ class InstallReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -1)
         val msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: ""
-        val legacy = intent.getStringExtra(PackageInstaller.EXTRA_LEGACY_STATUS_MESSAGE)
         val result = when (status) {
             PackageInstaller.STATUS_SUCCESS -> "installed"
             PackageInstaller.STATUS_FAILURE -> "failed"
@@ -23,6 +22,6 @@ class InstallReceiver : BroadcastReceiver() {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> "pending_user"
             else -> "status_$status"
         }
-        Log.i("MAB_INSTALL", "install result=$result status=$status msg=$msg legacy=$legacy")
+        Log.i("MAB_INSTALL", "install result=$result status=$status msg=$msg")
     }
 }
