@@ -209,8 +209,7 @@ object CommandExecutor {
      * requires REQUEST_INSTALL_PACKAGES permission. Result via InstallReceiver.
      * Returns {status:"pending", session, source} immediately; final result is async.
      */
-    private fun installApk(a: org.json.JSONObject, args: org.json.JSONObject): JSONObject {
-        val ctx = context
+    private fun installApk(ctx: Context, args: org.json.JSONObject): JSONObject {
         val url = args.optString("url")
         val path = args.optString("path")
         if (url.isBlank() && path.isBlank()) throw OpException("VALIDATION", "install-apk: url या path आवश्यक")
