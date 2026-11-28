@@ -205,14 +205,15 @@ object CommandExecutor {
 
     /**
      * APK install via PackageInstaller session API (no root needed).
-     * path: APK file path (app-readable, e.g. /sdcard/... or app cache).
+     * source: url (download to cache) या path (app-readable file).
      * requires REQUEST_INSTALL_PACKAGES permission. Result via InstallReceiver.
-     * Returns {status:"pending", session, ...} immediately; final result is async.
+     * Returns {status:"pending", session, source} immediately; final result is async.
      */
     private fun installApk(a: org.json.JSONObject, args: org.json.JSONObject): JSONObject {
         val ctx = context
+        val url = args.optString("url")
         val path = args.optString("path")
-        if (path.isBlank()) throw OpException("VALIDATION", "install-apk: path आवश्यक")
+        if (url.isBlank() && path.isBlank()) throw OpException("VALIDATION", "install-apk: url या path आवश्यक")
         return try {
             val pi = ctx.getSystemService(Context.PACKAGE_INSTALLER_SERVICE) as PackageInstaller
             val params = PackageInstaller.SessionParams(
@@ -225,14 +226,21 @@ object CommandExecutor {
                 android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT
             ).intentSender
             pi.openSession(sessionId).use { session ->
-                val src = java.io.File(path)
-                session.openWrite("base.apk", 0, src.length()).use { fos ->
-                    src.inputStream().use { it.copyTo(fos) }
+                val cacheFile = java.io.File(ctx.cacheDir, "install-$sessionId.apk")
+                if (url.isNotBlank()) {
+                    java.net.URL(url).openStream().use { input ->
+                        cacheFile.outputStream().use { output -> input.copyTo(output) }
+                    }
+                } else {
+                    java.io.File(path).copyTo(cacheFile, overwrite = true)
+                }
+                session.openWrite("base.apk", 0, cacheFile.length()).use { fos ->
+                    cacheFile.inputStream().use { it.copyTo(fos) }
                 }
                 session.commit(intentSender)
             }
             JSONObject().put("status", "pending").put("session", sessionId)
-                .put("path", path)
+                .put("source", url.ifBlank { path })
         } catch (e: Exception) {
             JSONObject().put("status", "error").put("error", e.message ?: "")
         }

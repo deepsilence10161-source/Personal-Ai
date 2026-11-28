@@ -118,8 +118,8 @@ function createMcpServer(key) {
   act('mab_force_stop', 'ऐप फोर्स-स्टाप', 'package को फोर्स-स्टाप करें (L3 — पुष्टि आवश्यक)। best-effort, permission पर निर्भर।',
     { app: z.string().max(120) }, 'force-stop');
 
-  act('mab_install_apk', 'APK इंस्टॉल', 'path से APK इंस्टॉल करें (L3 — पुष्टि आवश्यक)। PackageInstaller session API; root की आवश्यकता नहीं। परिणाम async: status pending, kemudian InstallReceiver से installed/failed।',
-    { path: z.string().max(400) }, 'install-apk');
+  act('mab_install_apk', 'APK इंस्टॉल', 'APK इंस्टॉल करें (L3 — पुष्टि आवश्यक)। url (download) या path। PackageInstaller session API; root की आवश्यकता नहीं। परिणाम async: status pending, kemudian InstallReceiver से installed/failed।',
+    { url: z.string().max(800).optional(), path: z.string().max(400).optional() }, 'install-apk');
 
   // ---- एडवांस ----
   T('mab_find_tap', {

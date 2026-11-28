@@ -185,7 +185,10 @@ api.post('/v1/force-stop', route(async (req) => {
   return handleAction('force-stop', b, ctx(req));
 }));
 api.post('/v1/install-apk', route(async (req) => {
-  const b = parseBody(z.object({ path: z.string().max(400) }), req.body);
+  const b = parseBody(z.object({
+    url: z.string().max(800).optional(),
+    path: z.string().max(400).optional(),
+  }), req.body);
   return handleAction('install-apk', b, ctx(req));
 }));
 
