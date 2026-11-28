@@ -241,7 +241,7 @@ class NodeBridgeService : Service() {
         const val ACTION_RESUME = "dev.mab.bridge.RESUME"
         private const val NOTIF_ID = 42
         @Volatile
-        var instance: NodeBridgeService? = null
+        private var instance: NodeBridgeService? = null
 
         fun getInstance(): NodeBridgeService? = instance
     }
