@@ -1,6 +1,5 @@
 package dev.mab.bridge
 
-import android.app.ActivityManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -186,10 +185,16 @@ object CommandExecutor {
     }
 
     private fun forceStop(ctx: Context, pkg: String): JSONObject {
-        val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        // forceStopPackage hidden system API hai — normal app use nahi kar sakta।
+        // Rooted device (su) पर `am force-stop` shell से reliable hai; root न होने पर honest failure।
         return try {
-            am.forceStopPackage(pkg)
-            JSONObject().put("stopped", true).put("app", pkg)
+            val p = ProcessBuilder("su", "-c", "am force-stop \"$pkg\"")
+                .redirectErrorStream(true)
+                .start()
+            p.waitFor()
+            val out = p.inputStream.bufferedReader().readText().trim()
+            JSONObject().put("stopped", true).put("app", pkg).put("via", "su")
+                .put("output", out.take(200))
         } catch (e: Exception) {
             JSONObject().put("stopped", false).put("app", pkg).put("error", e.message ?: "")
         }
