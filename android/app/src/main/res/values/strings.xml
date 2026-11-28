@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="a11y_description">Mobile Agent Bridge: यह सेवा आपके अपने फोन पर स्क्रीन के UI तत्व पढ़ने और टैप/स्वाइप/टाइप जैसी क्रियाएँ करने के लिए है, ताकि आपकी स्पष्ट अनुमति से आपका चुना हुआ AI एजेंट आपके फोन पर काम कर सके। डेटा केवल इसी फोन पर चल रहे स्थानीय सर्वर (127.0.0.1) को जाता है। इसे केवल तब सक्रिय करें जब आप स्वयं चाहें। बैंकिंग/पासवर्ड स्क्रीन की सुरक्षा इससे बायपास नहीं होती।</string>
+    <string name="app_name">Mobile Agent Bridge</string>
+    <string name="app_tagline">आपका फोन • आपका एजेंट • wss:// सुरक्षित</string>
+    <string name="btn_a11y">Accessibility चालू करें</string>
+    <string name="btn_capture">स्क्रीन कैप्चर अनुमति</string>
+    <string name="btn_connect">सहेजें और जोड़ें</string>
+    <string name="btn_panic">�� Panic Stop</string>
+    <string name="btn_resume">Resume</string>
+    <string name="btn_test">कनेक्शन जाँच</string>
+    <string name="hint_server">ws://127.0.0.1:8917</string>
+    <string name="hint_token">Termux: node bin/mab-key.js app-token</string>
+    <string name="keystore_error">Keystore त्रुटि — टोकन सहेजा नहीं गया</string>
+    <string name="label_server">सर्वर URL (Termux)</string>
+    <string name="label_token">App Token (WebSocket)</string>
+    <string name="notif_channel">MAB नियंत्रण</string>
+    <string name="notif_text">स्थानीय ब्रिज सक्रिय — Panic Stop उपलब्ध</string>
+    <string name="notif_title">Mobile Agent Bridge चल रहा है</string>
+    <string name="status_capture_stopped">स्क्रीन-कैप्चर रुक गया (MediaProjection बंद)</string>
+    <string name="status_connected">✓ सर्वर से जुड़े (127.0.0.1)</string>
+    <string name="status_connecting">जुड़ रहे हैं…</string>
+    <string name="status_idle">निष्क्रिय — सर्वर URL और टोकन भरें</string>
+    <string name="status_no_config">कॉन्फ़िग गुम — URL/टोकन सहेजें</string>
+    <string name="status_panic">�� PANIC सक्रिय — सभी आदेश रोके गए (Resume दबाएँ)</string>
+    <string name="status_reconnecting">कनेक्शन टूटा — %1$d सेकंड में दोबारा…</string>
+    <string name="status_running">▶ चल रहा है</string>
+    <string name="toast_capture_denied">स्क्रीन कैप्चर की अनुमति नहीं मिली</string>
+    <string name="toast_capture_fail">स्क्रीन कैप्चर शुरू नहीं हो सका</string>
+    <string name="toast_capture_ok">स्क्रीन कैप्चर सक्रिय</string>
+    <string name="toast_saved">सहेजा गया — कनेक्ट हो रहे हैं…</string>
+    <string name="warn_bad_token">App Token बहुत छोटा है (Termux में mab-key.js से लें)</string>
+    <string name="warn_local_only">सिर्फ wss:// (सुरक्षित दूरस्थ सर्वर) या ws://127.0.0.1 मान्य है</string>
+    <string name="warn_service_off">सेवा नहीं चल रही — पहले जोड़ें</string>
+</resources>

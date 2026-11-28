@@ -1,10 +1,19 @@
+# Node / server
 node_modules/
 data/
 data-smoke/
 data-test/
 *.log
 .DS_Store
+
+# Android / Gradle
 android/.gradle/
 android/build/
 android/app/build/
 android/local.properties
+android/.idea/
+*.iml
+.idea/
+
+# OS
+Thumbs.db

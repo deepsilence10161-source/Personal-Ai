@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bgDark">#0b1026</color>
+    <color name="danger">#c62828</color>
+    <color name="fieldHint">#6b7ba8</color>
+    <color name="logText">#7fe7a9</color>
+    <color name="mabBg">#0b1026</color>
+    <color name="ok">#059669</color>
+    <color name="primary">#3d5afe</color>
+    <color name="teal">#7de9dc</color>
+    <color name="textDim">#9aa7c7</color>
+    <color name="textLabel">#8fa0c8</color>
+    <color name="textMain">#eaf0ff</color>
+</resources>

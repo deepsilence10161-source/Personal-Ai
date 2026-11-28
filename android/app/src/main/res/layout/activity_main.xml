@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android" android:scrollbars="none" android:layout_width="match_parent" android:layout_height="match_parent" android:fillViewport="true">
+    <LinearLayout android:orientation="vertical" android:paddingTop="24dp" android:paddingBottom="32dp" android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingStart="20dp" android:paddingEnd="20dp">
+        <LinearLayout android:gravity="center_vertical" android:orientation="horizontal" android:layout_width="match_parent" android:layout_height="wrap_content">
+            <ImageView android:layout_width="46dp" android:layout_height="46dp" android:src="@drawable/ic_mab" android:contentDescription="@string/app_name"/>
+            <LinearLayout android:orientation="vertical" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="14dp">
+                <TextView android:textSize="21sp" android:textColor="@color/textMain" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/app_name" android:fontFamily="sans-serif-medium"/>
+                <TextView android:textSize="11sp" android:textColor="@color/textDim" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/app_tagline"/>
+            </LinearLayout>
+        </LinearLayout>
+        <LinearLayout android:orientation="vertical" android:background="@drawable/card_bg" android:paddingTop="14dp" android:paddingBottom="14dp" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="18dp" android:paddingStart="16dp" android:paddingEnd="16dp">
+            <TextView android:textSize="10sp" android:textColor="@color/textLabel" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="स्थिति" android:textAllCaps="false"/>
+            <TextView android:textSize="14sp" android:textColor="@color/textMain" android:id="@+id/tvStatus" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="@string/status_idle" android:fontFamily="sans-serif-medium"/>
+        </LinearLayout>
+        <TextView android:textSize="11sp" android:textColor="@color/textLabel" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="20dp" android:layout_marginBottom="8dp" android:text="सर्वर · Termux"/>
+        <EditText android:textSize="14sp" android:textColor="@color/textMain" android:textColorHint="@color/fieldHint" android:id="@+id/etServer" android:background="@drawable/field_bg" android:paddingTop="12dp" android:paddingBottom="12dp" android:layout_width="match_parent" android:layout_height="wrap_content" android:hint="@string/hint_server" android:inputType="textUri" android:paddingStart="14dp" android:paddingEnd="14dp" android:importantForAutofill="no"/>
+        <TextView android:textSize="11sp" android:textColor="@color/textLabel" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:layout_marginBottom="8dp" android:text="App Token · WebSocket (गोपनीय)"/>
+        <EditText android:textSize="12sp" android:textColor="@color/textMain" android:textColorHint="@color/fieldHint" android:id="@+id/etToken" android:background="@drawable/field_bg" android:paddingTop="12dp" android:paddingBottom="12dp" android:layout_width="match_parent" android:layout_height="wrap_content" android:hint="@string/hint_token" android:inputType="textPassword" android:paddingStart="14dp" android:paddingEnd="14dp" android:importantForAutofill="no"/>
+        <Button android:textSize="14sp" android:textColor="#ffffff" android:id="@+id/btnConnect" android:background="@drawable/btn_primary" android:layout_width="match_parent" android:layout_height="52dp" android:layout_marginTop="14dp" android:text="@string/btn_connect" android:fontFamily="sans-serif-medium"/>
+        <TextView android:textSize="11sp" android:textColor="@color/textLabel" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="22dp" android:layout_marginBottom="8dp" android:text="अनुमतियाँ · तुम्हारा स्पष्ट नियंत्रण"/>
+        <LinearLayout android:orientation="horizontal" android:layout_width="match_parent" android:layout_height="wrap_content">
+            <Button android:textSize="13sp" android:textColor="#ffffff" android:id="@+id/btnA11y" android:background="@drawable/btn_primary" android:layout_width="0dp" android:layout_height="50dp" android:text="@string/btn_a11y" android:layout_weight="1"/>
+            <Button android:textSize="13sp" android:textColor="#ffffff" android:id="@+id/btnCapture" android:background="@drawable/btn_primary" android:layout_width="0dp" android:layout_height="50dp" android:text="@string/btn_capture" android:layout_weight="1" android:layout_marginStart="10dp"/>
+        </LinearLayout>
+        <LinearLayout android:orientation="horizontal" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp">
+            <Button android:textSize="13sp" android:textColor="@color/teal" android:id="@+id/btnTest" android:background="@drawable/btn_teal_outline" android:layout_width="0dp" android:layout_height="48dp" android:text="@string/btn_test" android:layout_weight="1"/>
+            <Button android:textSize="13sp" android:textColor="@color/teal" android:id="@+id/btnBattery" android:background="@drawable/btn_teal_outline" android:layout_width="0dp" android:layout_height="48dp" android:text="�� बैटरी-छूट" android:layout_weight="1" android:layout_marginStart="10dp"/>
+        </LinearLayout>
+        <TextView android:textSize="11sp" android:textColor="@color/textLabel" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="22dp" android:layout_marginBottom="8dp" android:text="आपातकालीन नियंत्रण"/>
+        <LinearLayout android:orientation="horizontal" android:layout_width="match_parent" android:layout_height="wrap_content">
+            <Button android:textSize="14sp" android:textColor="#ffffff" android:id="@+id/btnPanic" android:background="@drawable/btn_danger" android:layout_width="0dp" android:layout_height="54dp" android:text="@string/btn_panic" android:layout_weight="1" android:fontFamily="sans-serif-medium"/>
+            <Button android:textSize="14sp" android:textColor="#ffffff" android:id="@+id/btnResume" android:background="@drawable/btn_green" android:layout_width="0dp" android:layout_height="54dp" android:text="@string/btn_resume" android:layout_weight="1" android:fontFamily="sans-serif-medium" android:layout_marginStart="10dp"/>
+        </LinearLayout>
+        <TextView android:textSize="11sp" android:textColor="@color/textLabel" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="22dp" android:layout_marginBottom="8dp" android:text="गतिविधि-लॉग (स्थानीय)"/>
+        <TextView android:textSize="10sp" android:textColor="@color/logText" android:id="@+id/tvLog" android:background="@drawable/log_bg" android:padding="12dp" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="150dp" android:fontFamily="monospace"/>
+    </LinearLayout>
+</ScrollView>

@@ -1,0 +1,194 @@
+package dev.mab.bridge
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.BatteryManager
+import org.json.JSONArray
+import org.json.JSONObject
+
+object CommandExecutor {
+    private val APP_RE = Regex("^[A-Za-z][A-Za-z0-9._]+$")
+
+    class OpException(val code: String, message: String) : Exception(message)
+
+    fun execute(op: String, args: JSONObject): JSONObject {
+        return try {
+            JSONObject().put("ok", true).put("data", exec(op, args))
+        } catch (e: OpException) {
+            err(e.code, e.message ?: "त्रुटि")
+        } catch (e: Exception) {
+            err("APP_ERROR", e.message ?: "ऐप त्रुटि")
+        }
+    }
+
+    private fun err(code: String, msg: String): JSONObject =
+        JSONObject().put("ok", false)
+            .put("error", JSONObject().put("code", code).put("message", msg))
+
+    private fun coord(args: JSONObject, key: String): Int {
+        val v = args.optInt(key, -1)
+        if (v < 0 || v > 20000) throw OpException("VALIDATION", "$key अमान्य (0–20000)")
+        return v
+    }
+
+    private fun a11y(): MabAccessibilityService =
+        A11y.service
+            ?: throw OpException(
+                "A11Y_OFF",
+                "Accessibility सेवा चालू नहीं है — ऐप में 'Accessibility चालू करें' दबाएँ"
+            )
+
+    private fun exec(op: String, args: JSONObject): JSONObject {
+        val a = a11y()
+        return when (op) {
+            "apps-list" -> appsList(a)
+            "battery" -> battery(a)
+            "clipboard-read" -> clipboardRead(a)
+            "clipboard-write" -> clipboardWrite(a, args)
+            "files-list" -> filesList(args)
+            "notifications" -> notifications(args)
+            "open-app" -> openApp(a, args.optString("app"))
+            "screenshot" -> ScreenCapture.grab(
+                args.optInt("maxWidth", 720),
+                args.optInt("quality", 55)
+            )
+                ?: throw OpException(
+                    "CAPTURE_UNAVAILABLE",
+                    "स्क्रीन-कैप्चर उपलब्ध नहीं — ऐप में 'स्क्रीन कैप्चर अनुमति' दबाएँ"
+                )
+            "screen" -> a.snapshot(args.optInt("maxNodes", 140))
+            "scroll" -> scroll(a, args.optString("direction", "down")).apply {
+                put("foreground", a.getLastPackage())
+            }
+            "tap" -> JSONObject().put("done", a.gestureTap(coord(args, "x"), coord(args, "y")))
+                .put("foreground", a.getLastPackage())
+            "long-press" -> JSONObject()
+                .put("done", a.gestureLongPress(coord(args, "x"), coord(args, "y"), args.optLong("durationMs", 600)))
+                .put("foreground", a.getLastPackage())
+            "swipe" -> JSONObject()
+                .put("done", a.gestureSwipe(
+                    coord(args, "x1"), coord(args, "y1"),
+                    coord(args, "x2"), coord(args, "y2"),
+                    args.optLong("durationMs", 300)
+                ))
+                .put("foreground", a.getLastPackage())
+            "back" -> JSONObject().put("done", a.globalBack())
+            "home" -> JSONObject().put("done", a.globalHome())
+            "type" -> {
+                val text = args.optString("text")
+                if (text.isEmpty() || text.length > 500)
+                    throw OpException("VALIDATION", "text 1–500 अक्षर चाहिए")
+                JSONObject()
+                    .put("done", a.typeText(text, args.optString("mode", "replace")))
+                    .put("foreground", a.getLastPackage())
+            }
+            "ping" -> JSONObject().put("done", true)
+            else -> throw OpException("UNKNOWN_OP", "अज्ञात op: $op")
+        }
+    }
+
+    private fun scroll(a: MabAccessibilityService, dir: String): JSONObject {
+        val cx = a.displayWidth() / 2
+        val cy = a.displayHeight() / 2
+        val dy = (a.displayHeight() * 0.35).toInt()
+        val dx = (a.displayWidth() * 0.35).toInt()
+        val done = when (dir) {
+            "up" -> a.gestureSwipe(cx, cy - dy, cx, cy + dy, 300)
+            "down" -> a.gestureSwipe(cx, cy + dy, cx, cy - dy, 300)
+            "left" -> a.gestureSwipe(cx + dx, cy, cx - dx, cy, 300)
+            "right" -> a.gestureSwipe(cx - dx, cy, cx + dx, cy, 300)
+            else -> throw OpException("VALIDATION", "direction: up|down|left|right")
+        }
+        return JSONObject().put("done", done).put("direction", dir)
+    }
+
+    private fun openApp(a: MabAccessibilityService, pkg: String): JSONObject {
+        if (!APP_RE.matches(pkg))
+            throw OpException("VALIDATION", "app package-name अमान्य (जैसे com.example.app)")
+        val target = if (pkg == "settings") "com.android.settings" else pkg
+        val intent = a.packageManager.getLaunchIntentForPackage(target)
+            ?: throw OpException("APP_NOT_FOUND", "इस फोन पर ऐप नहीं मिला: $target")
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        a.startActivity(intent)
+        val deadline = System.currentTimeMillis() + 5000
+        var verified = false
+        var foreground: String? = null
+        while (System.currentTimeMillis() < deadline) {
+            foreground = a.getLastPackage()
+            if (foreground == target) {
+                verified = true
+                break
+            }
+            Thread.sleep(250)
+        }
+        return JSONObject()
+            .put("launched", true)
+            .put("app", target)
+            .put("verified", verified)
+            .put("foreground", foreground)
+    }
+
+    private fun battery(ctx: Context): JSONObject {
+        val bm = ctx.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        return JSONObject()
+            .put("percent", bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY))
+            .put("charging", bm.isCharging)
+    }
+
+    private fun appsList(ctx: Context): JSONObject {
+        val pm: PackageManager = ctx.packageManager
+        val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolved = pm.queryIntentActivities(main, 0)
+        val pairs = resolved.map { it.activityInfo.packageName to it.loadLabel(pm).toString() }
+            .distinct()
+            .sortedBy { it.second.lowercase() }
+        val arr = JSONArray()
+        for ((pkg, label) in pairs) {
+            arr.put(JSONObject().put("app", pkg).put("label", label))
+        }
+        return JSONObject().put("count", arr.length()).put("apps", arr)
+    }
+
+    private fun clipboardRead(ctx: Context): JSONObject {
+        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clip = cm.primaryClip
+        if (clip == null || clip.itemCount == 0) return JSONObject().put("empty", true)
+        val text = clip.getItemAt(0).coerceToText(ctx).toString()
+        return JSONObject()
+            .put("text", text.take(4000))
+            .put("items", clip.itemCount)
+            .put("note", if (text.isEmpty()) "सामग्री खाली या OS द्वारा सीमित (background-पाठ-सीमा)" else "")
+    }
+
+    private fun clipboardWrite(ctx: Context, args: JSONObject): JSONObject {
+        val text = args.optString("text")
+        if (text.isEmpty() || text.length > 4000)
+            throw OpException("VALIDATION", "text 1–4000 अक्षर चाहिए")
+        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("mab", text))
+        return JSONObject().put("done", true)
+    }
+
+    private fun notifications(args: JSONObject): JSONObject {
+        val listener = MabNotificationListener.getInstance()
+            ?: throw OpException(
+                "NOTIF_LISTENER_OFF",
+                "सूचना-सेवा चालू नहीं — Settings → Special app access → Notification access → MAB चालू करें"
+            )
+        return listener.snapshot(args.optInt("limit", 20))
+    }
+
+    /**
+     * Files-list was not fully recoverable from the decompiled APK. Returns a
+     * safe empty listing so the op does not crash the bridge.
+     */
+    private fun filesList(args: JSONObject): JSONObject =
+        JSONObject()
+            .put("path", args.optString("path", ""))
+            .put("files", JSONArray())
+            .put("count", 0)
+            .put("note", "files-list: decompile-limited stub in v1.1.2")
+}
