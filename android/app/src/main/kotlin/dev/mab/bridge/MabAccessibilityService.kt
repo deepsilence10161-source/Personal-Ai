@@ -102,6 +102,35 @@ class MabAccessibilityService : AccessibilityService() {
             ms
         )
 
+    fun gestureDoubleTap(x: Int, y: Int): Boolean {
+        if (!gestureTap(x, y)) return false
+        return gestureTap(x, y)
+    }
+
+    fun gestureDrag(x1: Int, y1: Int, x2: Int, y2: Int, ms: Long): Boolean =
+        strokeSync(
+            Path().apply {
+                moveTo(x1.toFloat(), y1.toFloat())
+                lineTo(x2.toFloat(), y2.toFloat())
+            },
+            ms.coerceIn(500L, 5000L)
+        )
+
+    /** सक्रॉल-जेست (बDefaults: केंद्र, 35% travel) — direction: up|down|left|right */
+    fun scrollGesture(direction: String): Boolean {
+        val cx = displayWidth() / 2
+        val cy = displayHeight() / 2
+        val dy = (displayHeight() * 0.35).toInt()
+        val dx = (displayWidth() * 0.35).toInt()
+        return when (direction) {
+            "up" -> gestureSwipe(cx, cy - dy, cx, cy + dy, 300)
+            "down" -> gestureSwipe(cx, cy + dy, cx, cy - dy, 300)
+            "left" -> gestureSwipe(cx + dx, cy, cx - dx, cy, 300)
+            "right" -> gestureSwipe(cx - dx, cy, cx + dx, cy, 300)
+            else -> false
+        }
+    }
+
     private fun strokeSync(path: Path, durationMs: Long): Boolean {
         val latch = CountDownLatch(1)
         val ok = AtomicBoolean(false)
@@ -200,5 +229,71 @@ class MabAccessibilityService : AccessibilityService() {
         for (i in 0 until node.childCount) {
             node.getChild(i)?.let { dfs(it, arr, max, depth + 1) }
         }
+    }
+
+    /**
+     * UI tree में text/desc/id से तत्व ढूँढता है — match के bounds + خصائص देता है।
+     * read-only; अगला टैप इन bounds से सुरक्षित किया जा सकता है।
+     */
+    fun find(text: String?, desc: String?, id: String?, maxResults: Int): JSONObject {
+        val root = appRoot()
+        val arr = JSONArray()
+        if (root != null) dfsFind(root, arr, text, desc, id, maxResults, 0)
+        return JSONObject().put("count", arr.length()).put("matches", arr)
+    }
+
+    private fun dfsFind(
+        node: AccessibilityNodeInfo, arr: JSONArray,
+        text: String?, desc: String?, id: String?, max: Int, depth: Int
+    ) {
+        if (arr.length() >= max || depth > 40) return
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        val nodeText = node.text?.toString()
+        val nodeDesc = node.contentDescription?.toString()
+        val nodeId = node.viewIdResourceName?.substringAfter('/')
+        val hit =
+            (text != null && nodeText != null && nodeText.contains(text, true)) ||
+            (desc != null && nodeDesc != null && nodeDesc.contains(desc, true)) ||
+            (id != null && nodeId != null && nodeId.contains(id, true))
+        if (hit && !rect.isEmpty && arr.length() < max) {
+            arr.put(JSONObject().apply {
+                put("bounds", "[${rect.left},${rect.top}][${rect.right},${rect.bottom}]")
+                nodeText?.let { put("text", it.take(120)) }
+                nodeDesc?.let { put("desc", it.take(120)) }
+                nodeId?.let { put("id", it) }
+                put("clickable", node.isClickable)
+                put("editable", node.isEditable)
+                put("focused", node.isFocused)
+            })
+        }
+        for (i in 0 until node.childCount) {
+            node.getChild(i)?.let { dfsFind(it, arr, text, desc, id, max, depth + 1) }
+        }
+    }
+
+    /** दिशा में स्क्रॉल करते हुए text/desc ढूँढता है — found:true + scrolls देता है। */
+    fun scrollToText(direction: String, text: String?, desc: String?, maxScrolls: Int): JSONObject {
+        for (i in 0..maxScrolls) {
+            val m = find(text, desc, null, 1)
+            if (m.optInt("count", 0) > 0)
+                return JSONObject().put("found", true).put("scrolls", i)
+                    .put("match", m.optJSONArray("matches").optJSONObject(0))
+            scrollGesture(direction)
+        }
+        return JSONObject().put("found", false).put("scrolls", maxScrolls)
+    }
+
+    /** स्क्रीन पर text/desc appear होने तक प्रतीक्षा करता है (timeout तक)। */
+    fun waitForText(text: String?, desc: String?, timeoutMs: Long, pollMs: Long): JSONObject {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val m = find(text, desc, null, 1)
+            if (m.optInt("count", 0) > 0)
+                return JSONObject().put("found", true)
+                    .put("match", m.optJSONArray("matches").optJSONObject(0))
+            try { Thread.sleep(pollMs.coerceIn(100L, 2000L)) } catch (_: Exception) {}
+        }
+        return JSONObject().put("found", false)
     }
 }

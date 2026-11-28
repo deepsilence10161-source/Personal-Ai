@@ -1,5 +1,6 @@
 package dev.mab.bridge
 
+import android.app.ActivityManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -77,6 +78,38 @@ object CommandExecutor {
                 .put("foreground", a.getLastPackage())
             "back" -> JSONObject().put("done", a.globalBack())
             "home" -> JSONObject().put("done", a.globalHome())
+            "double-tap" -> JSONObject()
+                .put("done", a.gestureDoubleTap(coord(args, "x"), coord(args, "y")))
+                .put("foreground", a.getLastPackage())
+            "drag" -> JSONObject()
+                .put("done", a.gestureDrag(
+                    coord(args, "x1"), coord(args, "y1"),
+                    coord(args, "x2"), coord(args, "y2"),
+                    args.optLong("durationMs", 1500L)
+                ))
+                .put("foreground", a.getLastPackage())
+            "find" -> {
+                val t = args.optString("text").ifEmpty { null }
+                val d = args.optString("desc").ifEmpty { null }
+                val i = args.optString("id").ifEmpty { null }
+                if (t == null && d == null && i == null)
+                    throw OpException("VALIDATION", "find: text/desc/id में कोई एक आवश्यक")
+                a.find(t, d, i, args.optInt("maxResults", 20))
+            }
+            "scroll-to-text" -> a.scrollToText(
+                args.optString("direction", "down"),
+                args.optString("text").ifEmpty { null },
+                args.optString("desc").ifEmpty { null },
+                args.optInt("maxScrolls", 8)
+            )
+            "wait-for-text" -> a.waitForText(
+                args.optString("text").ifEmpty { null },
+                args.optString("desc").ifEmpty { null },
+                args.optLong("timeoutMs", 5000L),
+                args.optLong("pollMs", 500L)
+            )
+            "app-info" -> appInfo(a, args.optString("app"))
+            "force-stop" -> forceStop(a, args.optString("app"))
             "type" -> {
                 val text = args.optString("text")
                 if (text.isEmpty() || text.length > 500)
@@ -136,6 +169,30 @@ object CommandExecutor {
         return JSONObject()
             .put("percent", bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY))
             .put("charging", bm.isCharging)
+    }
+
+    private fun appInfo(ctx: Context, pkg: String): JSONObject {
+        val pm = ctx.packageManager
+        return try {
+            val info = pm.getPackageInfo(pkg, 0)
+            JSONObject()
+                .put("app", pkg)
+                .put("installed", true)
+                .put("versionName", info.versionName ?: "")
+                .put("versionCode", info.versionCode)
+        } catch (_: Exception) {
+            JSONObject().put("app", pkg).put("installed", false)
+        }
+    }
+
+    private fun forceStop(ctx: Context, pkg: String): JSONObject {
+        val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        return try {
+            am.forceStopPackage(pkg)
+            JSONObject().put("stopped", true).put("app", pkg)
+        } catch (e: Exception) {
+            JSONObject().put("stopped", false).put("app", pkg).put("error", e.message ?: "")
+        }
     }
 
     private fun appsList(ctx: Context): JSONObject {

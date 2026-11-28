@@ -9,10 +9,13 @@ export const OP_LEVELS = {
   'wait-foreground': 1, 'find-tap': 1, 'multi-action': 1,
   'screen-context': 1, 'device-info': 1, 'battery': 1, 'apps-list': 1,
   'files-list': 1, 'notifications': 1, 'clipboard-read': 1,
+  // v1.2 — read-only खोज/प्रतीक्षा (स्वतः अनुमत)
+  'find': 1, 'scroll-to-text': 1, 'wait-for-text': 1, 'app-info': 1,
   // L2 — स्क्रीन पर बदलाव (सामान्य ऐप पर स्वतः; संवेदनशील ऐप पर गेट)
   tap: 2, 'long-press': 2, swipe: 2, type: 2, 'open-app': 2,
-  'clipboard-write': 2,
+  'clipboard-write': 2, 'double-tap': 2,
   // L3 — संवेदनशील (हमेशा पुष्टि)
+  'force-stop': 3,
   // (वर्तमान में कोई स्थायी L3-op नहीं — संवेदनशीलता foreground-prefix से तय होती है;
   //  भविष्य के op जैसे 'file-delete', 'settings-write' यहाँ L3 पर आएँगे)
 };

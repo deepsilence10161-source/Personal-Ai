@@ -96,6 +96,27 @@ function createMcpServer(key) {
   act('mab_battery', 'बैटरी स्थिति', 'फोन की बैटरी-स्तर (percent) और चार्जिंग-स्थिति (charging) पढ़ें। कोई क्रिया नहीं, केवल read-only। APK v1.1+ cần।',
     {}, 'battery', { readOnlyHint: true });
 
+  act('mab_double_tap', 'डबल-टैप', 'स्क्रीन पर (x,y) पर दो तेज़ टैप। mab_screen के bounds से x,y चुनें।',
+    { x: z.number().int().min(0).max(20000), y: z.number().int().min(0).max(20000) }, 'double-tap');
+
+  act('mab_drag', 'ड्रैग', '(x1,y1) से (x2,y2) तक स्थिर ड्रैग (slide/slider के लिए), durationMs 500–5000।',
+    { x1: z.number().int().min(0).max(20000), y1: z.number().int().min(0).max(20000), x2: z.number().int().min(0).max(20000), y2: z.number().int().min(0).max(20000), durationMs: z.number().int().min(500).max(5000).optional() }, 'drag');
+
+  act('mab_find', 'तत्व ढूँढें', 'स्क्रीन के UI तत्व text/desc/id से ढूँढें — match के bounds + गुण returning। अगला टैप इन bounds से सुरक्षित। केवल read-only।',
+    { text: z.string().max(80).optional(), desc: z.string().max(80).optional(), id: z.string().max(80).optional(), maxResults: z.number().int().min(1).max(50).optional() }, 'find', { readOnlyHint: true });
+
+  act('mab_scroll_to_text', 'स्क्रॉल करके ढूँढें', 'दिशा में स्क्रॉल करते हुए text/desc ढूँढें — found:true + scrolls देता है। read-only खोज।',
+    { direction: z.enum(['up', 'down', 'left', 'right']), text: z.string().max(80).optional(), desc: z.string().max(80).optional(), maxScrolls: z.number().int().min(1).max(20).optional() }, 'scroll-to-text', { readOnlyHint: true });
+
+  act('mab_wait_for_text', 'टेक्स्ट प्रतीक्षा', 'स्क्रीन पर text/desc appear होने तक प्रतीक्षा (timeout तक)। found:true/false। read-only।',
+    { text: z.string().max(80).optional(), desc: z.string().max(80).optional(), timeoutMs: z.number().int().min(500).max(30000).optional(), pollMs: z.number().int().min(100).max(2000).optional() }, 'wait-for-text', { readOnlyHint: true });
+
+  act('mab_app_info', 'ऐप जानकारी', 'package के इंस्टॉल/version info पढ़ें। read-only।',
+    { app: z.string().max(120) }, 'app-info', { readOnlyHint: true });
+
+  act('mab_force_stop', 'ऐप फोर्स-स्टाप', 'package को फोर्स-स्टाप करें (L3 — पुष्टि आवश्यक)। best-effort, permission पर निर्भर।',
+    { app: z.string().max(120) }, 'force-stop');
+
   // ---- एडवांस ----
   T('mab_find_tap', {
     title: 'देखकर टैप',

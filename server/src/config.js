@@ -76,4 +76,7 @@ export const ALLOWED_OPS = [
   'scroll', 'open-app', 'back', 'home',
   'battery', 'apps-list', 'clipboard-read', 'clipboard-write',
   'notifications', 'files-list',
+  // v1.2 advanced ops
+  'double-tap', 'find', 'scroll-to-text', 'wait-for-text',
+  'app-info', 'force-stop',
 ];

@@ -137,6 +137,54 @@ api.post('/v1/home', route(async (req) => handleAction('home', {}, ctx(req))));
 // बैटरी: फोन की बैटरी स्तर + चार्जिंग-स्थिति (APK v1.1+ battery op)
 api.get('/v1/battery', route(async (req) => handleAction('battery', {}, ctx(req))));
 
+// v1.2 advanced ops — double-tap / drag / find / scroll-to-text / wait-for-text / app-info / force-stop
+api.post('/v1/double-tap', route(async (req) => {
+  const b = parseBody(z.object({ x: xy, y: xy }), req.body);
+  return handleAction('double-tap', b, ctx(req));
+}));
+api.post('/v1/drag', route(async (req) => {
+  const b = parseBody(z.object({
+    x1: xy, y1: xy, x2: xy, y2: xy,
+    durationMs: z.number().int().min(500).max(5000).optional(),
+  }), req.body);
+  return handleAction('drag', b, ctx(req));
+}));
+api.post('/v1/find', route(async (req) => {
+  const b = parseBody(z.object({
+    text: z.string().max(80).optional(),
+    desc: z.string().max(80).optional(),
+    id: z.string().max(80).optional(),
+    maxResults: z.number().int().min(1).max(50).optional(),
+  }), req.body);
+  return handleAction('find', b, ctx(req));
+}));
+api.post('/v1/scroll-to-text', route(async (req) => {
+  const b = parseBody(z.object({
+    direction: z.enum(['up', 'down', 'left', 'right']),
+    text: z.string().max(80).optional(),
+    desc: z.string().max(80).optional(),
+    maxScrolls: z.number().int().min(1).max(20).optional(),
+  }), req.body);
+  return handleAction('scroll-to-text', b, ctx(req));
+}));
+api.post('/v1/wait-for-text', route(async (req) => {
+  const b = parseBody(z.object({
+    text: z.string().max(80).optional(),
+    desc: z.string().max(80).optional(),
+    timeoutMs: z.number().int().min(500).max(30000).optional(),
+    pollMs: z.number().int().min(100).max(2000).optional(),
+  }), req.body);
+  return handleAction('wait-for-text', b, ctx(req));
+}));
+api.post('/v1/app-info', route(async (req) => {
+  const b = parseBody(z.object({ app: z.string().max(120) }), req.body);
+  return handleAction('app-info', b, ctx(req));
+}));
+api.post('/v1/force-stop', route(async (req) => {
+  const b = parseBody(z.object({ app: z.string().max(120) }), req.body);
+  return handleAction('force-stop', b, ctx(req));
+}));
+
 // stop: चल रहे कार्य को रोको; { panic: true } से आपातकालीन पूर्ण रोक (ऐप में Resume से खुलेगी)
 api.post('/v1/stop', route(async (req) => {
   const b = parseBody(z.object({ panic: z.boolean().optional() }), req.body);
