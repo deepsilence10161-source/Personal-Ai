@@ -184,6 +184,10 @@ api.post('/v1/force-stop', route(async (req) => {
   const b = parseBody(z.object({ app: z.string().max(120) }), req.body);
   return handleAction('force-stop', b, ctx(req));
 }));
+api.post('/v1/install-apk', route(async (req) => {
+  const b = parseBody(z.object({ path: z.string().max(400) }), req.body);
+  return handleAction('install-apk', b, ctx(req));
+}));
 
 // stop: चल रहे कार्य को रोको; { panic: true } से आपातकालीन पूर्ण रोक (ऐप में Resume से खुलेगी)
 api.post('/v1/stop', route(async (req) => {

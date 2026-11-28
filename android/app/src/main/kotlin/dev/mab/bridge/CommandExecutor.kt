@@ -4,6 +4,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentSender
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.os.BatteryManager
 import org.json.JSONArray
@@ -109,6 +111,7 @@ object CommandExecutor {
             )
             "app-info" -> appInfo(a, args.optString("app"))
             "force-stop" -> forceStop(a, args.optString("app"))
+            "install-apk" -> installApk(a, args)
             "type" -> {
                 val text = args.optString("text")
                 if (text.isEmpty() || text.length > 500)
@@ -197,6 +200,41 @@ object CommandExecutor {
                 .put("output", out.take(200))
         } catch (e: Exception) {
             JSONObject().put("stopped", false).put("app", pkg).put("error", e.message ?: "")
+        }
+    }
+
+    /**
+     * APK install via PackageInstaller session API (no root needed).
+     * path: APK file path (app-readable, e.g. /sdcard/... or app cache).
+     * requires REQUEST_INSTALL_PACKAGES permission. Result via InstallReceiver.
+     * Returns {status:"pending", session, ...} immediately; final result is async.
+     */
+    private fun installApk(a: org.json.JSONObject, args: org.json.JSONObject): JSONObject {
+        val ctx = context
+        val path = args.optString("path")
+        if (path.isBlank()) throw OpException("VALIDATION", "install-apk: path आवश्यक")
+        return try {
+            val pi = ctx.getSystemService(Context.PACKAGE_INSTALLER_SERVICE) as PackageInstaller
+            val params = PackageInstaller.SessionParams(
+                PackageInstaller.SessionParams.FLAG_INSTALL_REPLACE_EXISTING
+            )
+            val sessionId = pi.createSession(params)
+            val intentSender = android.app.PendingIntent.getBroadcast(
+                ctx, sessionId,
+                Intent("dev.mab.bridge.INSTALL_RESULT").setPackage(ctx.packageName),
+                android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT
+            ).intentSender
+            pi.openSession(sessionId).use { session ->
+                val src = java.io.File(path)
+                session.openWrite("base.apk", 0, src.length()).use { fos ->
+                    src.inputStream().use { it.copyTo(fos) }
+                }
+                session.commit(intentSender)
+            }
+            JSONObject().put("status", "pending").put("session", sessionId)
+                .put("path", path)
+        } catch (e: Exception) {
+            JSONObject().put("status", "error").put("error", e.message ?: "")
         }
     }
 

@@ -13,9 +13,9 @@ export const OP_LEVELS = {
   'find': 1, 'scroll-to-text': 1, 'wait-for-text': 1, 'app-info': 1,
   // L2 — स्क्रीन पर बदलाव (सामान्य ऐप पर स्वतः; संवेदनशील ऐप पर गेट)
   tap: 2, 'long-press': 2, swipe: 2, type: 2, 'open-app': 2,
-  'clipboard-write': 2, 'double-tap': 2,
+  'clipboard-write': 2, 'double-tap': 2, drag: 2,
   // L3 — संवेदनशील (हमेशा पुष्टि)
-  'force-stop': 3,
+  'force-stop': 3, 'install-apk': 3,
   // (वर्तमान में कोई स्थायी L3-op नहीं — संवेदनशीलता foreground-prefix से तय होती है;
   //  भविष्य के op जैसे 'file-delete', 'settings-write' यहाँ L3 पर आएँगे)
 };
