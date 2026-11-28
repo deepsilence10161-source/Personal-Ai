@@ -37,7 +37,7 @@ class MabAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = try {
-            getFocusedWindow()?.rootInActiveWindow?.packageName?.toString()
+            getFocusedWindow()?.root?.packageName?.toString()
                 ?: event.packageName?.toString()
         } catch (_: Exception) {
             event.packageName?.toString()
@@ -64,10 +64,10 @@ class MabAccessibilityService : AccessibilityService() {
     private fun appRoot(): AccessibilityNodeInfo? {
         return try {
             val candidates = getWindows().filter {
-                it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.rootInActiveWindow != null
+                it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.root != null
             }
             val focus = candidates.maxByOrNull { if (it.isFocused) 1 else 0 } ?: candidates.firstOrNull()
-            focus?.rootInActiveWindow ?: getRootInActiveWindow()
+            focus?.root ?: getRootInActiveWindow()
         } catch (_: Exception) {
             getRootInActiveWindow()
         }

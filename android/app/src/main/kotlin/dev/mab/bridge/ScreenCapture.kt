@@ -108,9 +108,9 @@ object ScreenCapture {
             for (y in 0 until h) {
                 buffer.position(y * rowStride)
                 for (x in 0 until w) {
-                    val b = buffer.get() and 0xff
-                    val g = buffer.get() and 0xff
-                    val rr = buffer.get() and 0xff
+                    val b = buffer.get().toInt() and 0xff
+                    val g = buffer.get().toInt() and 0xff
+                    val rr = buffer.get().toInt() and 0xff
                     buffer.get()
                     pixels[y * w + x] = (rr shl 16) or (-0x1000000) or (g shl 8) or b
                 }

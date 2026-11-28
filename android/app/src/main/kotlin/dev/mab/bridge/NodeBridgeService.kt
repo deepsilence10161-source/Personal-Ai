@@ -242,5 +242,7 @@ class NodeBridgeService : Service() {
         private const val NOTIF_ID = 42
         @Volatile
         var instance: NodeBridgeService? = null
+
+        fun getInstance(): NodeBridgeService? = instance
     }
 }
