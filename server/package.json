@@ -1,0 +1,21 @@
+{
+  "name": "mab-server",
+  "version": "2.1.1",
+  "private": true,
+  "type": "module",
+  "description": "MAB ULTIMATE \u2014 local API v2 + MCP (35 tools) + workflow/memory engines (Termux, phone itself)",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "key": "node bin/mab-key.js",
+    "test": "node --test tests/"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "ws": "^8.18.0",
+    "zod": "^3.25.1",
+    "@modelcontextprotocol/sdk": "^1.32.2"
+  }
+}
