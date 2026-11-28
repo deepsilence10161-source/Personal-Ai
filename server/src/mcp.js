@@ -32,8 +32,9 @@ function createMcpServer(key) {
     try { return await run(args || {}); }
     catch (e) {
       const isApi = e instanceof ApiError;
-      logEvent('mcp_tool_error', { tool: name, code: isApi ? e.code : 'INTERNAL_ERROR' });
-      const payload = { error: { code: isApi ? e.code : 'INTERNAL_ERROR', message: e.message || 'त्रुटि', ...(isApi && e.data ? { data: e.data } : {}) } };
+      const code = isApi ? e.code : (e.code || 'INTERNAL_ERROR');
+      logEvent('mcp_tool_error', { tool: name, code });
+      const payload = { error: { code, message: e.message || 'त्रुटि', ...(e.data ? { data: e.data } : {}) } };
       return { isError: true, content: [{ type: 'text', text: JSON.stringify(payload) }] };
     }
   });
