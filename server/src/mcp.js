@@ -93,6 +93,9 @@ function createMcpServer(key) {
   act('mab_back', 'Back', 'Back क्रिया।', {}, 'back');
   act('mab_home', 'Home', 'Home क्रिया।', {}, 'home');
 
+  act('mab_battery', 'बैटरी स्थिति', 'फोन की बैटरी-स्तर (percent) और चार्जिंग-स्थिति (charging) पढ़ें। कोई क्रिया नहीं, केवल read-only। APK v1.1+ cần।',
+    {}, 'battery', { readOnlyHint: true });
+
   // ---- एडवांस ----
   T('mab_find_tap', {
     title: 'देखकर टैप',

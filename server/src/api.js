@@ -134,6 +134,9 @@ api.post('/v1/open-app', route(async (req) => {
 api.post('/v1/back', route(async (req) => handleAction('back', {}, ctx(req))));
 api.post('/v1/home', route(async (req) => handleAction('home', {}, ctx(req))));
 
+// बैटरी: फोन की बैटरी स्तर + चार्जिंग-स्थिति (APK v1.1+ battery op)
+api.get('/v1/battery', route(async (req) => handleAction('battery', {}, ctx(req))));
+
 // stop: चल रहे कार्य को रोको; { panic: true } से आपातकालीन पूर्ण रोक (ऐप में Resume से खुलेगी)
 api.post('/v1/stop', route(async (req) => {
   const b = parseBody(z.object({ panic: z.boolean().optional() }), req.body);
