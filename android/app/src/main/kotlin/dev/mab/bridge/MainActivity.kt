@@ -2,6 +2,7 @@ package dev.mab.bridge
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
@@ -9,7 +10,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.view.View
+import android.os.PowerManager
+import android.provider.Settings
 import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
@@ -21,38 +23,50 @@ import java.util.Locale
 class MainActivity : Activity() {
     private lateinit var tvLog: TextView
     private lateinit var tvStatus: TextView
+    private lateinit var tvChecklist: TextView
     private val RC_CAPTURE = 4201
     private val logLines = ArrayDeque<String>()
     private val fmt = SimpleDateFormat("HH:mm:ss", Locale.US)
+    private val uiHandler = Handler(Looper.getMainLooper())
+
+    private val checklistRefresher = object : Runnable {
+        override fun run() {
+            refreshChecklist()
+            uiHandler.postDelayed(this, 2500L)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         SettingsRepository.init(applicationContext)
+
         tvStatus = findViewById(R.id.tvStatus)
+        tvChecklist = findViewById(R.id.tvChecklist)
         tvLog = findViewById(R.id.tvLog)
+
         val etServer = findViewById<EditText>(R.id.etServer)
         val etToken = findViewById<EditText>(R.id.etToken)
-        etServer.setText(SettingsRepository.serverUrl() ?: "ws://127.0.0.1:8917")
-        if (SettingsRepository.appToken() != null) {
-            etToken.hint = "टोकन पहले से सहेजा है ✓ (खाली छोड़ें तो वही उपयोग होगा)"
-        }
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != 0
-        ) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 100)
-        }
-        if (Build.VERSION.SDK_INT >= 33) {
-            val needed = listOf(
-                Manifest.permission.READ_MEDIA_IMAGES,
-                Manifest.permission.READ_MEDIA_VIDEO,
-                Manifest.permission.READ_MEDIA_AUDIO
-            ).filter { checkSelfPermission(it) != 0 }
-            if (needed.isNotEmpty()) requestPermissions(needed.toTypedArray(), 101)
-        }
+        etServer.setText(SettingsRepository.serverUrl())
+        etToken.hint = getString(R.string.hint_token)
+
+        requestRuntimePermissionsIfNeeded()
+
         findViewById<Button>(R.id.btnConnect).setOnClickListener { onConnect(etServer, etToken) }
         findViewById<Button>(R.id.btnA11y).setOnClickListener {
-            startActivity(Intent("android.settings.ACCESSIBILITY_SETTINGS"))
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+        findViewById<Button>(R.id.btnInstallPerm).setOnClickListener {
+            try {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+            } catch (e: Exception) {
+                toast("सेटिंग नहीं खुली: ${e.message}")
+            }
         }
         findViewById<Button>(R.id.btnCapture).setOnClickListener {
             startSvc()
@@ -69,24 +83,28 @@ class MainActivity : Activity() {
             startService(Intent(this, NodeBridgeService::class.java).setAction(NodeBridgeService.ACTION_RESUME))
         }
         findViewById<Button>(R.id.btnTest).setOnClickListener {
-            if (NodeBridgeService.getInstance()?.sendTestPing() != true) {
+            startSvc()
+            if (NodeBridgeService.getInstance()?.sendTestPing() == true) {
+                toast("क्लाउड पिंग व सिंक भेजा गया ✓")
+            } else {
                 toast(getString(R.string.warn_service_off))
             }
         }
         findViewById<Button>(R.id.btnBattery).setOnClickListener {
             try {
                 startActivity(
-                    Intent("android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS")
+                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
                         .setData(Uri.parse("package:$packageName"))
                 )
             } catch (_: Exception) {
                 try {
-                    startActivity(Intent("android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS"))
+                    startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
                 } catch (e: Exception) {
                     toast("सेटिंग नहीं खुली: ${e.message}")
                 }
             }
         }
+
         Status.setListener { s ->
             runOnUiThread {
                 tvStatus.text = s
@@ -94,46 +112,100 @@ class MainActivity : Activity() {
                 logLines.addFirst(line)
                 while (logLines.size > 40) logLines.removeLast()
                 tvLog.text = logLines.joinToString("\n")
+                refreshChecklist()
             }
         }
-        tvStatus.setText(R.string.status_idle)
+
+        // शून्य-Termux स्वतः प्रारंभ: ऐप खुलते ही क्लाउड रिले अपने-आप जुड़ जाता है!
+        try {
+            startSvc()
+            tvStatus.text = if (NodeBridgeService.getInstance()?.isWsConnected() == true) {
+                getString(R.string.status_connected)
+            } else {
+                getString(R.string.status_connecting)
+            }
+        } catch (e: Exception) {
+            tvStatus.text = "सेवा प्रारंभ त्रुटि: ${e.message}"
+        }
+        refreshChecklist()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshChecklist()
+        uiHandler.removeCallbacks(checklistRefresher)
+        uiHandler.postDelayed(checklistRefresher, 2000L)
+        NodeBridgeService.getInstance()?.syncWithHubAsync()
+    }
+
+    override fun onPause() {
+        uiHandler.removeCallbacks(checklistRefresher)
+        super.onPause()
+    }
+
+    private fun refreshChecklist() {
+        val a11yOk = A11y.service != null
+        val installOk = packageManager.canRequestPackageInstalls()
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val battOk = pm?.isIgnoringBatteryOptimizations(packageName) == true
+        val wsOk = NodeBridgeService.getInstance()?.isWsConnected() == true
+        val pInfo = try { packageManager.getPackageInfo(packageName, 0) } catch (_: Exception) { null }
+
+        val lines = listOf(
+            (if (wsOk) "✓ क्लाउड रिले: जुड़ा है (शून्य-Termux)" else "⏳ क्लाउड रिले: जुड़ रहे हैं…"),
+            (if (a11yOk) "✓ Accessibility: चालू (स्क्रीन व स्पर्श तैयार)" else "⚠ Accessibility: बंद (नीचे बटन दबाकर चालू करें)"),
+            (if (installOk) "✓ ऑटो-अपडेट व APK इंस्टॉल: चालू" else "⚠ ऑटो-अपडेट अनुमति: बंद ('ऑटो-अपडेट अनुमति' दबाएँ)"),
+            (if (battOk) "✓ बैटरी-छूट (24×7 बैकग्राउंड): चालू" else "⚠ बैटरी-छूट: बंद ('बैटरी-छूट' दबाएँ)"),
+            "संस्करण: v${pInfo?.versionName ?: "2.0.0"}"
+        )
+        tvChecklist.text = lines.joinToString("\n")
+    }
+
+    private fun requestRuntimePermissionsIfNeeded() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            val needed = mutableListOf<String>()
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != 0) {
+                needed.add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            if (checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) != 0) {
+                needed.add(Manifest.permission.READ_MEDIA_IMAGES)
+            }
+            if (checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO) != 0) {
+                needed.add(Manifest.permission.READ_MEDIA_VIDEO)
+            }
+            if (checkSelfPermission(Manifest.permission.READ_MEDIA_AUDIO) != 0) {
+                needed.add(Manifest.permission.READ_MEDIA_AUDIO)
+            }
+            if (needed.isNotEmpty()) {
+                requestPermissions(needed.toTypedArray(), 101)
+            }
+        }
     }
 
     private fun onConnect(etServer: EditText, etToken: EditText) {
-        val url = etServer.text.toString().trim()
+        val url = etServer.text.toString().trim().ifEmpty { CloudDefaults.HUB_URL }
         val tokenInput = etToken.text.toString().trim()
-        if (!url.startsWith("wss://") &&
-            !url.startsWith("ws://127.0.0.1") &&
-            !url.startsWith("ws://localhost")
-        ) {
+        if (!url.startsWith("https://") && !url.startsWith("wss://")) {
             toast(getString(R.string.warn_local_only))
             return
         }
-        var token = SettingsRepository.appToken()
         if (tokenInput.isNotEmpty()) {
-            token = tokenInput
-        } else if (token != null) {
-            toast("पुराना सहेजा टोकन उपयोग हुआ ✓")
-        } else {
-            toast(getString(R.string.warn_bad_token))
-            return
-        }
-        if (token.length < 16) {
-            toast(getString(R.string.warn_bad_token))
-            return
+            if (tokenInput.length < 16) {
+                toast(getString(R.string.warn_bad_token))
+                return
+            }
+            if (!SettingsRepository.setAppToken(tokenInput)) {
+                toast(getString(R.string.keystore_error))
+                return
+            }
+            etToken.text.clear()
         }
         SettingsRepository.setServerUrl(url)
-        if (tokenInput.isNotEmpty() && !SettingsRepository.setAppToken(tokenInput)) {
-            toast(getString(R.string.keystore_error))
-            return
-        }
-        etToken.text.clear()
         try {
             startSvc()
-            Status.post(getString(R.string.status_connecting))
+            startService(Intent(this, NodeBridgeService::class.java).setAction(NodeBridgeService.ACTION_RECONNECT))
             toast(getString(R.string.toast_saved))
         } catch (e: Exception) {
-            Status.post("सेवा-प्रारंभ त्रुटि: ${e.message}")
             toast("सेवा शुरू नहीं हुई: ${e.message}")
         }
     }
@@ -148,7 +220,7 @@ class MainActivity : Activity() {
                 return
             }
             startSvc()
-            Handler(Looper.getMainLooper()).postDelayed({
+            uiHandler.postDelayed({
                 NodeBridgeService.getInstance()?.upgradeToProjectionType()
                 finishCaptureGrant(resultCode, data)
             }, 300)
@@ -165,10 +237,10 @@ class MainActivity : Activity() {
         }
         val err = ScreenCapture.getLastError().ifBlank { "अज्ञात त्रुटि" }
         Status.post("कैप्चर विफल: $err")
-        toast("स्क्रीन कैप्चर शुरू नहीं हो सका — $err")
     }
 
     override fun onDestroy() {
+        uiHandler.removeCallbacks(checklistRefresher)
         Status.setListener(null)
         super.onDestroy()
     }

@@ -3,30 +3,41 @@ package dev.mab.bridge
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
-import android.util.DisplayMetrics
+import android.util.Base64
 import android.util.Pair
+import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
-import org.json.JSONArray
-import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import org.json.JSONArray
+import org.json.JSONObject
 
 class MabAccessibilityService : AccessibilityService() {
 
     @Volatile
     private var lastPackage: String? = null
 
+    @Volatile
+    private var lastWatchdogCheckMs = 0L
+
+    private val screenshotLock = Any()
+    private var lastA11yShotMs = 0L
+
     override fun onServiceConnected() {
-        A11y.service = this
         super.onServiceConnected()
+        SettingsRepository.init(applicationContext)
+        A11y.service = this
+        ensureBridgeServiceRunning()
     }
 
     override fun onUnbind(intent: Intent): Boolean {
@@ -34,7 +45,18 @@ class MabAccessibilityService : AccessibilityService() {
         return super.onUnbind(intent)
     }
 
+    private fun ensureBridgeServiceRunning() {
+        val now = System.currentTimeMillis()
+        if (NodeBridgeService.getInstance() != null) return
+        if (now - lastWatchdogCheckMs < 15_000L) return
+        lastWatchdogCheckMs = now
+        try {
+            startForegroundService(Intent(applicationContext, NodeBridgeService::class.java))
+        } catch (_: Exception) {}
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        ensureBridgeServiceRunning()
         if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = try {
             getFocusedWindow()?.root?.packageName?.toString()
@@ -50,6 +72,77 @@ class MabAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {}
+
+    /**
+     * Android 11+ (API 30+) नेटिव बिना-पॉपअप स्क्रीनशॉट।
+     * रीबूट या साइलेंट APK अपडेट के बाद भी MediaProjection संवाद की आवश्यकता नहीं रहती।
+     */
+    fun grabScreenshotA11y(maxWidth: Int, quality: Int): JSONObject? {
+        if (Build.VERSION.SDK_INT < 30) return null
+        synchronized(screenshotLock) {
+            val sinceLast = System.currentTimeMillis() - lastA11yShotMs
+            if (sinceLast in 0..950) {
+                try { Thread.sleep(960L - sinceLast) } catch (_: Exception) {}
+            }
+            val latch = CountDownLatch(1)
+            var resultObj: JSONObject? = null
+            try {
+                takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    mainExecutor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: ScreenshotResult) {
+                            try {
+                                val hb = screenshot.hardwareBuffer
+                                val cs = screenshot.colorSpace
+                                val hwBmp = Bitmap.wrapHardwareBuffer(hb, cs)
+                                val swBmp = hwBmp?.copy(Bitmap.Config.ARGB_8888, false)
+                                hwBmp?.recycle()
+                                hb.close()
+                                if (swBmp != null) {
+                                    val w = swBmp.width
+                                    val h = swBmp.height
+                                    val capW = maxWidth.coerceIn(160, 1440)
+                                    val scale = if (w > capW) capW / w.toFloat() else 1.0f
+                                    val scaled = if (scale < 1.0f) {
+                                        Bitmap.createScaledBitmap(
+                                            swBmp,
+                                            (w * scale).toInt().coerceAtLeast(1),
+                                            (h * scale).toInt().coerceAtLeast(1),
+                                            true
+                                        )
+                                    } else {
+                                        swBmp
+                                    }
+                                    val baos = ByteArrayOutputStream()
+                                    scaled.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(15, 90), baos)
+                                    resultObj = JSONObject()
+                                        .put("width", scaled.width)
+                                        .put("height", scaled.height)
+                                        .put("format", "jpeg")
+                                        .put("via", "a11y")
+                                        .put("base64", Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP))
+                                    if (scaled !== swBmp) scaled.recycle()
+                                    swBmp.recycle()
+                                }
+                            } catch (_: Exception) {
+                            } finally {
+                                lastA11yShotMs = System.currentTimeMillis()
+                                latch.countDown()
+                            }
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            lastA11yShotMs = System.currentTimeMillis()
+                            latch.countDown()
+                        }
+                    }
+                )
+                latch.await(6, TimeUnit.SECONDS)
+            } catch (_: Exception) {}
+            return resultObj
+        }
+    }
 
     private fun getFocusedWindow(): AccessibilityWindowInfo? {
         return try {
@@ -104,6 +197,7 @@ class MabAccessibilityService : AccessibilityService() {
 
     fun gestureDoubleTap(x: Int, y: Int): Boolean {
         if (!gestureTap(x, y)) return false
+        try { Thread.sleep(70) } catch (_: Exception) {}
         return gestureTap(x, y)
     }
 
@@ -116,7 +210,6 @@ class MabAccessibilityService : AccessibilityService() {
             ms.coerceIn(500L, 5000L)
         )
 
-    /** सक्रॉल-जेست (बDefaults: केंद्र, 35% travel) — direction: up|down|left|right */
     fun scrollGesture(direction: String): Boolean {
         val cx = displayWidth() / 2
         val cy = displayHeight() / 2
@@ -153,16 +246,14 @@ class MabAccessibilityService : AccessibilityService() {
         return latch.await(9, TimeUnit.SECONDS) && ok.get()
     }
 
-    fun globalBack(): Boolean = performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
-    fun globalHome(): Boolean = performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
-    fun globalLock(): Boolean = performGlobalAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)
+    fun globalBack(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
+    fun globalHome(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
+    fun globalRecents(): Boolean = performGlobalAction(GLOBAL_ACTION_RECENTS)
+    fun globalNotifications(): Boolean = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+    fun globalQuickSettings(): Boolean = performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+    fun globalLock(): Boolean =
+        if (Build.VERSION.SDK_INT >= 28) performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN) else false
 
-    /**
-     * FIX (v1.1.2): previously the op always appended newText to the existing
-     * field text (`existing + text`). Now `mode` controls behaviour:
-     *  - "replace" (default): sets the field to exactly `text`
-     *  - "append": appends `text` to the existing field text
-     */
     fun typeText(text: String, mode: String = "replace"): Boolean {
         val root = appRoot() ?: return false
         val node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
@@ -232,10 +323,6 @@ class MabAccessibilityService : AccessibilityService() {
         }
     }
 
-    /**
-     * UI tree में text/desc/id से तत्व ढूँढता है — match के bounds + خصائص देता है।
-     * read-only; अगला टैप इन bounds से सुरक्षित किया जा सकता है।
-     */
     fun find(text: String?, desc: String?, id: String?, maxResults: Int): JSONObject {
         val root = appRoot()
         val arr = JSONArray()
@@ -273,26 +360,25 @@ class MabAccessibilityService : AccessibilityService() {
         }
     }
 
-    /** दिशा में स्क्रॉल करते हुए text/desc ढूँढता है — found:true + scrolls देता है। */
     fun scrollToText(direction: String, text: String?, desc: String?, maxScrolls: Int): JSONObject {
         for (i in 0..maxScrolls) {
             val m = find(text, desc, null, 1)
             if (m.optInt("count", 0) > 0)
                 return JSONObject().put("found", true).put("scrolls", i)
-                    .put("match", m.optJSONArray("matches").optJSONObject(0))
+                    .put("match", m.optJSONArray("matches")?.optJSONObject(0))
             scrollGesture(direction)
+            try { Thread.sleep(350) } catch (_: Exception) {}
         }
         return JSONObject().put("found", false).put("scrolls", maxScrolls)
     }
 
-    /** स्क्रीन पर text/desc appear होने तक प्रतीक्षा करता है (timeout तक)। */
     fun waitForText(text: String?, desc: String?, timeoutMs: Long, pollMs: Long): JSONObject {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             val m = find(text, desc, null, 1)
             if (m.optInt("count", 0) > 0)
                 return JSONObject().put("found", true)
-                    .put("match", m.optJSONArray("matches").optJSONObject(0))
+                    .put("match", m.optJSONArray("matches")?.optJSONObject(0))
             try { Thread.sleep(pollMs.coerceIn(100L, 2000L)) } catch (_: Exception) {}
         }
         return JSONObject().put("found", false)

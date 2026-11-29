@@ -1,0 +1,988 @@
+// MAB v2.0 Cloud Hub — Zero-Termux Permanent Relay, REST API & MCP Server
+// Hosted on Supabase Edge Functions (Deno.serve) — 0 external npm deps for <50ms cold start.
+
+const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
+const ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
+const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+const MAB_API_KEY = Deno.env.get("MAB_API_KEY") || "";
+const MAB_CHANNEL = Deno.env.get("MAB_CHANNEL") || "mab_ch_default";
+const DEFAULT_APK_URL =
+  "https://github.com/deepsilence10161-source/Personal-Ai/raw/main/releases/mab-bridge-debug.apk";
+
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, apikey, mcp-session-id",
+};
+
+const jsonRes = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8", ...CORS },
+  });
+
+// ---- Security Levels & Sensitive App Rules ----
+const OP_LEVELS: Record<string, number> = {
+  // L1: Read-only & safe navigation
+  screen: 1,
+  screenshot: 1,
+  scroll: 1,
+  back: 1,
+  home: 1,
+  recents: 1,
+  "notifications-shade": 1,
+  "quick-settings": 1,
+  wake: 1,
+  battery: 1,
+  "apps-list": 1,
+  "app-info": 1,
+  "files-list": 1,
+  notifications: 1,
+  "clipboard-read": 1,
+  find: 1,
+  "scroll-to-text": 1,
+  "wait-for-text": 1,
+  "device-specs": 1,
+  "bridge-status": 1,
+  ping: 1,
+  // L2: Screen/device modifications
+  tap: 2,
+  "double-tap": 2,
+  "long-press": 2,
+  swipe: 2,
+  drag: 2,
+  type: 2,
+  "open-app": 2,
+  "open-url": 2,
+  "clipboard-write": 2,
+  volume: 2,
+  lock: 2,
+  brightness: 2,
+  toast: 2,
+  "bridge-reconnect": 2,
+  // L3: Always require explicit user permission (CONFIRMATION_REQUIRED)
+  "install-apk": 3,
+  "self-update": 3,
+  "force-stop": 3,
+  "bridge-pause": 3,
+  "bridge-resume": 3,
+  "bridge-restart": 3,
+};
+
+const ALLOWED_OPS = Object.keys(OP_LEVELS);
+
+const SENSITIVE_RULES = [
+  {
+    category: "banking",
+    reason: "बैंकिंग/भुगतान ऐप — वित्तीय सुरक्षा हेतु उपयोगकर्ता की अनुमति आवश्यक",
+    ops: ["*"],
+    prefixes: [
+      "com.phonepe",
+      "net.one97.paytm",
+      "com.google.android.apps.nbu.paisa",
+      "com.icicibank",
+      "com.csam.icici.bank",
+      "com.sbi",
+      "com.yono",
+      "com.hdfcbank",
+      "com.axis.mobile",
+      "com.kotak",
+      "com.paypal",
+      "com.freecharge",
+      "com.mobikwik",
+      "in.amazon.mShop.pay",
+    ],
+  },
+  {
+    category: "messaging",
+    reason: "संदेश/ईमेल ऐप — संदेश भेजने या बदलाव से पहले उपयोगकर्ता की अनुमति आवश्यक",
+    ops: ["tap", "double-tap", "type", "long-press", "swipe", "drag"],
+    prefixes: [
+      "com.whatsapp",
+      "org.telegram.messenger",
+      "com.google.android.gm",
+      "com.instagram",
+      "com.discord",
+      "org.thoughtcrime.securesms",
+    ],
+  },
+  {
+    category: "system-installer",
+    reason: "सिस्टम सेटिंग/पैकेज-इंस्टॉलर — बदलाव से पहले उपयोगकर्ता की अनुमति आवश्यक",
+    ops: ["tap", "double-tap", "type", "long-press"],
+    prefixes: [
+      "com.android.packageinstaller",
+      "com.google.android.packageinstaller",
+      "com.miui.packageinstaller",
+      "com.android.settings",
+    ],
+  },
+];
+
+const L3_REASONS: Record<string, string> = {
+  "install-apk": "फोन पर नया APK डाउनलोड/इंस्टॉल करना",
+  "self-update": "MAB Bridge APK को नए संस्करण पर अपडेट करना",
+  "force-stop": "चल रहे ऐप को बलपूर्वक बंद (Force Stop) करना",
+  "bridge-pause": "MAB Bridge कनेक्शन को विराम (Pause) देना",
+  "bridge-resume": "MAB Bridge कनेक्शन को पुनः सक्रिय (Resume) करना",
+  "bridge-restart": "MAB Bridge सेवा को रीस्टार्ट करना",
+};
+
+class HubError extends Error {
+  status: number;
+  code: string;
+  data?: Record<string, unknown>;
+  constructor(status: number, code: string, message: string, data?: Record<string, unknown>) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.data = data;
+  }
+}
+
+// ---- Crypto HMAC-SHA256 ----
+const enc = new TextEncoder();
+let cachedKey: CryptoKey | null = null;
+
+async function getHmacKey(): Promise<CryptoKey> {
+  if (cachedKey) return cachedKey;
+  cachedKey = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(MAB_API_KEY),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign", "verify"],
+  );
+  return cachedKey;
+}
+
+async function hmacHex(payload: string): Promise<string> {
+  const key = await getHmacKey();
+  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(payload));
+  return Array.from(new Uint8Array(sig))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function timingSafeEq(a: string, b: string): boolean {
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+function checkBearer(req: Request): boolean {
+  if (!MAB_API_KEY) return false;
+  const auth = req.headers.get("authorization") || "";
+  const tok = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+  return timingSafeEq(tok, MAB_API_KEY);
+}
+
+// ---- Lightweight PostgREST Helper (Service Role) ----
+async function dbRest(path: string, init: RequestInit = {}): Promise<Response> {
+  const headers: Record<string, string> = {
+    apikey: SERVICE_KEY,
+    Authorization: `Bearer ${SERVICE_KEY}`,
+    "Content-Type": "application/json",
+    ...(init.headers as Record<string, string> || {}),
+  };
+  return await fetch(`${SUPABASE_URL}/rest/v1/${path}`, { ...init, headers });
+}
+
+async function getDeviceRow() {
+  const r = await dbRest("mab_devices?device_id=eq.default&select=*");
+  if (!r.ok) return null;
+  const rows = await r.json();
+  return rows?.[0] || null;
+}
+
+async function updateDeviceRow(patch: Record<string, unknown>) {
+  await dbRest("mab_devices?device_id=eq.default", {
+    method: "PATCH",
+    headers: { Prefer: "return=minimal" },
+    body: JSON.stringify(patch),
+  });
+}
+
+async function pruneStale() {
+  const cutoffCmd = new Date(Date.now() - 3 * 60_000).toISOString();
+  const nowIso = new Date().toISOString();
+  await Promise.allSettled([
+    dbRest(`mab_commands?expires_at=lt.${encodeURIComponent(cutoffCmd)}`, { method: "DELETE" }),
+    dbRest(`mab_confirmations?expires_at=lt.${encodeURIComponent(nowIso)}`, { method: "DELETE" }),
+  ]);
+}
+
+function matchSensitive(pkg: string | null | undefined, op: string) {
+  if (!pkg) return null;
+  for (const r of SENSITIVE_RULES) {
+    if (r.prefixes.some((p) => pkg.startsWith(p))) {
+      if (r.ops.includes("*") || r.ops.includes(op)) return r;
+    }
+  }
+  return null;
+}
+
+async function createConfirmation(action: string, args: Record<string, unknown>, category: string, reason: string) {
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  const confId = "conf_" + Array.from(bytes).map((b) => b.toString(16).padStart(2, "0")).join("");
+  const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
+  await dbRest("mab_confirmations", {
+    method: "POST",
+    headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({
+      conf_id: confId,
+      action,
+      args_json: JSON.stringify(args || {}),
+      category,
+      reason,
+      expires_at: expiresAt,
+    }),
+  });
+  return { confId, expiresInMs: 600_000 };
+}
+
+async function consumeConfirmation(confId: string) {
+  const nowIso = new Date().toISOString();
+  const r = await dbRest(
+    `mab_confirmations?conf_id=eq.${encodeURIComponent(confId)}&expires_at=gt.${encodeURIComponent(nowIso)}&select=*`,
+  );
+  if (!r.ok) return null;
+  const rows = await r.json();
+  const row = rows?.[0];
+  if (!row) return null;
+  await dbRest(`mab_confirmations?conf_id=eq.${encodeURIComponent(confId)}`, { method: "DELETE" });
+  return {
+    action: row.action as string,
+    args: JSON.parse(row.args_json || "{}") as Record<string, unknown>,
+  };
+}
+
+// ---- Realtime WebSocket + Mailbox Dual-Path Dispatcher ----
+async function dispatchToPhone(
+  op: string,
+  args: Record<string, unknown> = {},
+  timeoutMs = 15_000,
+): Promise<Record<string, unknown>> {
+  const id = "c_" + crypto.randomUUID().replace(/-/g, "").slice(0, 14);
+  const ts = Date.now();
+  const argsJson = JSON.stringify(args || {});
+  const sig = await hmacHex(`${id}|${ts}|${op}|${argsJson}`);
+
+  const wsHost = SUPABASE_URL.replace(/^https:\/\//, "wss://").replace(/^http:\/\//, "ws://");
+  const wsUrl = `${wsHost}/realtime/v1/websocket?apikey=${encodeURIComponent(ANON_KEY)}&vsn=1.0.0`;
+  const topic = `realtime:${MAB_CHANNEL}`;
+
+  return await new Promise<Record<string, unknown>>((resolve, reject) => {
+    let settled = false;
+    let acked = false;
+    let mailboxQueued = false;
+    let pollTimer: number | undefined;
+    let fallbackTimer: number | undefined;
+    const chunks = new Map<number, string>();
+    let totalChunks = 0;
+
+    let ws: WebSocket | null = null;
+
+    const cleanup = async () => {
+      if (pollTimer !== undefined) clearInterval(pollTimer);
+      if (fallbackTimer !== undefined) clearTimeout(fallbackTimer);
+      clearTimeout(hardTimer);
+      try {
+        if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+          ws.close();
+        }
+      } catch { /* ignore */ }
+      if (mailboxQueued) {
+        await dbRest(`mab_commands?id=eq.${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => {});
+      }
+    };
+
+    const finishOk = (rawBody: string) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      try {
+        const parsed = JSON.parse(rawBody);
+        if (parsed.ok) resolve(parsed.data ?? {});
+        else {
+          reject(
+            new HubError(
+              409,
+              parsed.error?.code || "DEVICE_ERROR",
+              parsed.error?.message || "डिवाइस त्रुटि",
+            ),
+          );
+        }
+      } catch {
+        reject(new HubError(502, "BAD_DEVICE_JSON", "डिवाइस से अमान्य उत्तर मिला"));
+      }
+    };
+
+    const finishErr = (err: HubError) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const hardTimer = setTimeout(() => {
+      finishErr(
+        new HubError(
+          504,
+          "DEVICE_TIMEOUT",
+          `फोन ने ${(timeoutMs / 1000).toFixed(1)} सेकंड में उत्तर नहीं दिया — कृपया जाँचें कि फोन पर इंटरनेट चालू है और MAB Bridge ऐप इंस्टॉल है`,
+        ),
+      );
+    }, timeoutMs);
+
+    // Queue into fallback mailbox if Realtime doesn't ACK within 1.8s
+    const triggerMailboxFallback = async () => {
+      if (settled || acked || mailboxQueued) return;
+      mailboxQueued = true;
+      try {
+        await dbRest("mab_commands", {
+          method: "POST",
+          headers: { Prefer: "return=minimal" },
+          body: JSON.stringify({
+            id,
+            device_id: "default",
+            op,
+            args_json: argsJson,
+            sig,
+            ts_ms: ts,
+            status: "pending",
+            expires_at: new Date(Date.now() + 90_000).toISOString(),
+          }),
+        });
+        pollTimer = setInterval(async () => {
+          if (settled) return;
+          try {
+            const r = await dbRest(`mab_commands?id=eq.${encodeURIComponent(id)}&select=status,result_json`);
+            if (!r.ok) return;
+            const rows = await r.json();
+            const row = rows?.[0];
+            if (row && (row.status === "done" || row.status === "error") && row.result_json) {
+              finishOk(row.result_json);
+            }
+          } catch { /* ignore transient poll error */ }
+        }, 450);
+      } catch { /* ignore */ }
+    };
+
+    fallbackTimer = setTimeout(triggerMailboxFallback, 1800);
+
+    try {
+      ws = new WebSocket(wsUrl);
+      ws.onopen = () => {
+        ws?.send(
+          JSON.stringify({
+            topic,
+            event: "phx_join",
+            payload: {
+              config: { broadcast: { ack: false, self: false }, presence: { enabled: false }, private: false },
+            },
+            ref: "1",
+            join_ref: "1",
+          }),
+        );
+      };
+
+      ws.onmessage = (ev) => {
+        if (settled || typeof ev.data !== "string") return;
+        let msg: Record<string, unknown>;
+        try {
+          msg = JSON.parse(ev.data);
+        } catch {
+          return;
+        }
+        if (msg.event === "phx_reply" && msg.ref === "1") {
+          ws?.send(
+            JSON.stringify({
+              topic,
+              event: "broadcast",
+              payload: {
+                type: "broadcast",
+                event: "mab_cmd",
+                payload: { id, ts, op, argsJson, sig },
+              },
+              ref: "2",
+            }),
+          );
+          return;
+        }
+        if (msg.event === "broadcast") {
+          const outer = msg.payload as Record<string, unknown> | undefined;
+          const evName = outer?.event as string | undefined;
+          const p = outer?.payload as Record<string, unknown> | undefined;
+          if (!p || p.id !== id) return;
+
+          if (evName === "mab_ack") {
+            acked = true;
+            if (fallbackTimer !== undefined) clearTimeout(fallbackTimer);
+            return;
+          }
+          if (evName === "mab_res" && typeof p.body === "string") {
+            acked = true;
+            finishOk(p.body);
+            return;
+          }
+          if (evName === "mab_res_chunk" && typeof p.chunk === "string") {
+            acked = true;
+            const idx = Number(p.idx);
+            totalChunks = Number(p.total);
+            chunks.set(idx, p.chunk);
+            if (totalChunks > 0 && chunks.size === totalChunks) {
+              let full = "";
+              for (let i = 0; i < totalChunks; i++) {
+                full += chunks.get(i) || "";
+              }
+              finishOk(full);
+            }
+          }
+        }
+      };
+
+      ws.onerror = () => {
+        triggerMailboxFallback();
+      };
+    } catch {
+      triggerMailboxFallback();
+    }
+  });
+}
+
+// ---- Core Action Orchestrator (with Permission Gate + Lifecycle State) ----
+async function executeOp(
+  action: string,
+  args: Record<string, unknown> = {},
+  confirmed = false,
+): Promise<Record<string, unknown>> {
+  if (!ALLOWED_OPS.includes(action)) {
+    throw new HubError(400, "VALIDATION", `अज्ञात या अनुमत न होने वाला op: ${action}`);
+  }
+
+  const dev = await getDeviceRow();
+  const level = OP_LEVELS[action] ?? 2;
+
+  // 1. L3 operations ALWAYS require explicit user confirmation!
+  if (level >= 3 && !confirmed) {
+    const reason = L3_REASONS[action] || `संवेदनशील क्रिया (${action})`;
+    const { confId, expiresInMs } = await createConfirmation(action, args, "L3", reason);
+    throw new HubError(
+      403,
+      "CONFIRMATION_REQUIRED",
+      `अनुमति आवश्यक: ${reason} — उपयोगकर्ता से स्पष्ट अनुमति लेकर mab_confirm (confId: ${confId}) चलाएँ`,
+      { confId, category: "L3", action, args, reason, expiresInMs },
+    );
+  }
+
+  // 2. If bridge is paused, block non-control ops cleanly!
+  const controlOps = new Set(["bridge-status", "bridge-resume", "bridge-pause", "bridge-reconnect", "bridge-restart", "self-update", "ping"]);
+  if (dev?.desired_state === "paused" && !controlOps.has(action)) {
+    throw new HubError(
+      503,
+      "BRIDGE_PAUSED",
+      "MAB Bridge अभी विराम (Paused) मोड में है — चालू करने के लिए उपयोगकर्ता की अनुमति लेकर mab_bridge_resume चलाएँ",
+    );
+  }
+
+  // 3. Sensitive foreground app check (Banking, Messaging, System Installer)
+  if (!confirmed && level >= 1 && !controlOps.has(action)) {
+    const sens = matchSensitive(dev?.foreground_app, action);
+    if (sens) {
+      const { confId, expiresInMs } = await createConfirmation(action, args, sens.category, sens.reason);
+      throw new HubError(
+        403,
+        "CONFIRMATION_REQUIRED",
+        `संवेदनशील ऐप सुरक्षा: ${sens.reason} — उपयोगकर्ता से अनुमति लेकर mab_confirm (confId: ${confId}) चलाएँ`,
+        { confId, category: sens.category, foreground: dev?.foreground_app, action, reason: sens.reason, expiresInMs },
+      );
+    }
+  }
+
+  // 4. Special Durable Control State updates in mab_devices BEFORE/ALONGSIDE dispatch!
+  if (action === "bridge-pause") {
+    const nextSeq = Number(dev?.desired_seq || 0) + 1;
+    await updateDeviceRow({ desired_state: "paused", desired_seq: nextSeq, status: "paused" });
+    try {
+      const res = await dispatchToPhone("bridge-pause", args, 6000);
+      return { paused: true, liveAck: true, ...res };
+    } catch {
+      return { paused: true, liveAck: false, note: "विराम अवस्था क्लाउड में सहेज दी गई — फोन अगले सिंक पर स्वतः रुक जाएगा" };
+    }
+  }
+
+  if (action === "bridge-resume") {
+    const nextSeq = Number(dev?.desired_seq || 0) + 1;
+    await updateDeviceRow({ desired_state: "running", desired_seq: nextSeq, status: "online" });
+    try {
+      const res = await dispatchToPhone("bridge-resume", { clearPanic: true, ...args }, 8000);
+      return { resumed: true, liveAck: true, ...res };
+    } catch {
+      return { resumed: true, liveAck: false, note: "सक्रिय अवस्था क्लाउड में सहेज दी गई — फोन सिंक होते ही तुरंत जुड़ जाएगा" };
+    }
+  }
+
+  if (action === "bridge-restart" || action === "bridge-reconnect") {
+    const stateVal = action === "bridge-restart" ? "restart_service" : "reconnect";
+    const nextSeq = Number(dev?.desired_seq || 0) + 1;
+    await updateDeviceRow({ desired_state: stateVal, desired_seq: nextSeq });
+    try {
+      const res = await dispatchToPhone(action, args, 8000);
+      await updateDeviceRow({ desired_state: "running" });
+      return { triggered: true, action, liveAck: true, ...res };
+    } catch {
+      return { triggered: true, action, liveAck: false, note: `${action} आदेश कतारबद्ध कर दिया गया है — फोन सिंक पर तुरंत निष्पादित करेगा` };
+    }
+  }
+
+  if (action === "self-update") {
+    const updateArgs = {
+      url: (args.url as string) || DEFAULT_APK_URL,
+      sha256: args.sha256 || "",
+    };
+    await updateDeviceRow({ status: "updating" });
+    return await dispatchToPhone("install-apk", updateArgs, 45_000);
+  }
+
+  const timeoutMs =
+    action === "install-apk" ? 45_000 : action === "screenshot" ? 20_000 : action === "wait-for-text" ? 32_000 : 15_000;
+
+  const data = await dispatchToPhone(action, args, timeoutMs);
+  if (typeof data?.foreground === "string" && data.foreground) {
+    updateDeviceRow({ foreground_app: data.foreground, last_seen_at: new Date().toISOString() }).catch(() => {});
+  }
+  return data;
+}
+
+// ---- Composite High-Level Helpers (find-tap, wait-foreground, multi-action) ----
+function centerOfBounds(bounds: string): { x: number; y: number } | null {
+  const nums = bounds.match(/\d+/g)?.map(Number);
+  if (!nums || nums.length < 4) return null;
+  return { x: Math.round((nums[0] + nums[2]) / 2), y: Math.round((nums[1] + nums[3]) / 2) };
+}
+
+async function handleFindTap(args: Record<string, unknown>) {
+  const text = args.text ? String(args.text) : "";
+  const desc = args.desc ? String(args.desc) : "";
+  const id = args.id ? String(args.id) : "";
+  if (!text && !desc && !id) throw new HubError(400, "VALIDATION", "find-tap के लिए text, desc या id में से एक आवश्यक है");
+
+  const found = await executeOp("find", { text: text || undefined, desc: desc || undefined, id: id || undefined, maxResults: 20 });
+  const matches = (found.matches as Array<Record<string, unknown>>) || [];
+  if (!matches.length) {
+    return { found: false, hint: "तत्व नहीं मिला — mab_screen या mab_scroll_to_text का उपयोग करें" };
+  }
+  const idx = Math.min(Number(args.index || 0), matches.length - 1);
+  const node = matches[idx];
+  const center = centerOfBounds(String(node.bounds || ""));
+  if (!center) return { found: false, hint: "तत्व के निर्देशांक अमान्य हैं" };
+
+  const tapRes = await executeOp("tap", center);
+  return {
+    found: true,
+    matches: matches.length,
+    tappedIndex: idx,
+    label: String(node.text || node.desc || node.id || "").slice(0, 80),
+    bounds: node.bounds,
+    ...center,
+    ...tapRes,
+  };
+}
+
+async function handleMultiAction(args: Record<string, unknown>) {
+  const steps = args.steps as Array<{ op: string; args?: Record<string, unknown> }>;
+  if (!Array.isArray(steps) || steps.length < 1 || steps.length > 10) {
+    throw new HubError(400, "VALIDATION", "steps में 1 से 10 क्रियाएँ होनी चाहिए");
+  }
+  const results: Array<Record<string, unknown>> = [];
+  for (const st of steps) {
+    try {
+      const data = await executeOp(st.op, st.args || {});
+      results.push({ op: st.op, ok: true, data });
+    } catch (e) {
+      const he = e instanceof HubError ? e : new HubError(500, "ERROR", String((e as Error)?.message || e));
+      results.push({ op: st.op, ok: false, error: { code: he.code, message: he.message, ...(he.data ? { data: he.data } : {}) } });
+      if (!args.continueOnError) break;
+    }
+  }
+  return { executed: results.length, results };
+}
+
+// ---- Cloud Memory Helpers (Durable across all sessions) ----
+async function memoryOp(mode: "write" | "search" | "forget" | "stats", args: Record<string, unknown>) {
+  if (mode === "write") {
+    const type = String(args.type || "note");
+    const key = String(args.key || "");
+    if (!key) throw new HubError(400, "VALIDATION", "key आवश्यक है");
+    const id = `${type}:${key}`;
+    const r = await dbRest("mab_memory?on_conflict=type,key", {
+      method: "POST",
+      headers: { Prefer: "resolution=merge-duplicates,return=representation" },
+      body: JSON.stringify({
+        id,
+        type,
+        key,
+        value: args.value ?? "",
+        tags: Array.isArray(args.tags) ? args.tags : [],
+        updated_at: new Date().toISOString(),
+      }),
+    });
+    return { saved: r.ok, id };
+  }
+  if (mode === "search") {
+    const q = args.q ? String(args.q).toLowerCase() : "";
+    const typeFilter = args.type ? `&type=eq.${encodeURIComponent(String(args.type))}` : "";
+    const limit = Math.min(Number(args.limit || 25), 100);
+    const r = await dbRest(`mab_memory?select=*${typeFilter}&order=updated_at.desc&limit=${limit}`);
+    const rows = r.ok ? ((await r.json()) as Array<Record<string, unknown>>) : [];
+    const filtered = q
+      ? rows.filter((x) => JSON.stringify(x).toLowerCase().includes(q))
+      : rows;
+    return { count: filtered.length, items: filtered };
+  }
+  if (mode === "forget") {
+    const id = args.id ? String(args.id) : `${args.type || "note"}:${args.key || ""}`;
+    await dbRest(`mab_memory?id=eq.${encodeURIComponent(id)}`, { method: "DELETE" });
+    return { deleted: true, id };
+  }
+  const r = await dbRest("mab_memory?select=type");
+  const rows = r.ok ? ((await r.json()) as Array<{ type: string }>) : [];
+  const byType: Record<string, number> = {};
+  for (const row of rows) byType[row.type] = (byType[row.type] || 0) + 1;
+  return { total: rows.length, byType };
+}
+
+// ---- MCP Tool Definitions (JSON-RPC 2.0 Streamable HTTP) ----
+const MCP_TOOLS = [
+  { name: "mab_status", description: "क्लाउड रिले, फोन कनेक्शन, संस्करण, बैटरी, अनुमतियों व विराम अवस्था की पूरी स्थिति देखें।", inputSchema: { type: "object", properties: {} } },
+  { name: "mab_screen", description: "वर्तमान स्क्रीन के UI तत्व (टेक्स्ट, bounds, id, clickable) पढ़ें।", inputSchema: { type: "object", properties: { maxNodes: { type: "number" } } } },
+  { name: "mab_screenshot", description: "वर्तमान स्क्रीन का JPEG स्क्रीनशॉट लें (बिना पॉपअप Accessibility या MediaProjection द्वारा)।", inputSchema: { type: "object", properties: { maxWidth: { type: "number" }, quality: { type: "number" } } } },
+  { name: "mab_tap", description: "स्क्रीन पर (x,y) पर टैप करें।", inputSchema: { type: "object", required: ["x", "y"], properties: { x: { type: "number" }, y: { type: "number" } } } },
+  { name: "mab_double_tap", description: "स्क्रीन पर (x,y) पर डबल-टैप करें।", inputSchema: { type: "object", required: ["x", "y"], properties: { x: { type: "number" }, y: { type: "number" } } } },
+  { name: "mab_long_press", description: "(x,y) पर लंबा दबाव (durationMs डिफ़ॉल्ट 600)।", inputSchema: { type: "object", required: ["x", "y"], properties: { x: { type: "number" }, y: { type: "number" }, durationMs: { type: "number" } } } },
+  { name: "mab_swipe", description: "(x1,y1) से (x2,y2) तक स्वाइप करें।", inputSchema: { type: "object", required: ["x1", "y1", "x2", "y2"], properties: { x1: { type: "number" }, y1: { type: "number" }, x2: { type: "number" }, y2: { type: "number" }, durationMs: { type: "number" } } } },
+  { name: "mab_drag", description: "(x1,y1) से (x2,y2) तक ड्रैग करें।", inputSchema: { type: "object", required: ["x1", "y1", "x2", "y2"], properties: { x1: { type: "number" }, y1: { type: "number" }, x2: { type: "number" }, y2: { type: "number" }, durationMs: { type: "number" } } } },
+  { name: "mab_type", description: "फ़ोकस किए गए इनपुट फ़ील्ड में टेक्स्ट लिखें (mode: replace|append)।", inputSchema: { type: "object", required: ["text"], properties: { text: { type: "string" }, mode: { type: "string", enum: ["replace", "append"] } } } },
+  { name: "mab_scroll", description: "स्क्रीन स्क्रॉल करें (up|down|left|right)।", inputSchema: { type: "object", required: ["direction"], properties: { direction: { type: "string", enum: ["up", "down", "left", "right"] } } } },
+  { name: "mab_find", description: "UI तत्व text/desc/id से ढूँढें (केवल पठन)।", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, maxResults: { type: "number" } } } },
+  { name: "mab_find_tap", description: "तत्व ढूँढकर उसके केंद्र पर सुरक्षित टैप करें।", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, index: { type: "number" } } } },
+  { name: "mab_scroll_to_text", description: "स्क्रॉल करते हुए text/desc ढूँढें।", inputSchema: { type: "object", required: ["direction"], properties: { direction: { type: "string", enum: ["up", "down", "left", "right"] }, text: { type: "string" }, desc: { type: "string" }, maxScrolls: { type: "number" } } } },
+  { name: "mab_wait_for_text", description: "स्क्रीन पर text/desc दिखने तक प्रतीक्षा करें।", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, timeoutMs: { type: "number" } } } },
+  { name: "mab_open_app", description: "पैकेज नाम से ऐप खोलें (जैसे com.android.settings)।", inputSchema: { type: "object", required: ["app"], properties: { app: { type: "string" } } } },
+  { name: "mab_open_url", description: "कोई भी https:// या deep-link URL सीधे फोन में खोलें।", inputSchema: { type: "object", required: ["url"], properties: { url: { type: "string" } } } },
+  { name: "mab_back", description: "Back बटन दबाएँ।", inputSchema: { type: "object", properties: {} } },
+  { name: "mab_home", description: "Home बटन दबाएँ।", inputSchema: { type: "object", properties: {} } },
+  { name: "mab_recents", description: "Recent Apps खोलें।", inputSchema: { type: "object", properties: {} } },
+  { name: "mab_wake", description: "स्क्रीन जगाएँ (Wake screen)।", inputSchema: { type: "object", properties: {} } },
+  { name: "mab_lock", description: "स्क्रीन तुरंत लॉक करें।", inputSchema: { type: "object", properties: {} } },
+  { name: "mab_volume", description: "वॉल्यूम पढ़ें/बदलें (action: get|set|up|down, stream: music|ring|alarm|call|notification, level: 0-100)।", inputSchema: { type: "object", properties: { action: { type: "string" }, stream: { type: "string" }, level: { type: "number" } } } },
+  { name: "mab_brightness", description: "स्क्रीन चमक पढ़ें/बदलें (action: get|set, level: 0-100)।", inputSchema: { type: "object", properties: { action: { type: "string" }, level: { type: "number" } } } },
+  { name: "mab_battery", description: "फोन की बैटरी प्रतिशत व चार्जिंग स्थिति पढ़ें।", inputSchema: { type: "object", properties: {} } },
+  { name: "mab_device_specs", description: "फोन की RAM, स्टोरेज, नेटवर्क, Android संस्करण व सभी अनुमतियों की स्थिति पढ़ें।", inputSchema: { type: "object", properties: {} } },
+  { name: "mab_apps_list", description: "फोन में इंस्टॉल सभी लॉन्चर ऐप्स की सूची पढ़ें।", inputSchema: { type: "object", properties: {} } },
+  { name: "mab_app_info", description: "किसी पैकेज के इंस्टॉल व संस्करण की जानकारी पढ़ें।", inputSchema: { type: "object", required: ["app"], properties: { app: { type: "string" } } } },
+  { name: "mab_files_list", description: "MediaStore से फाइल सूची पढ़ें (kind: images|video|audio|docs)।", inputSchema: { type: "object", properties: { kind: { type: "string" }, limit: { type: "number" } } } },
+  { name: "mab_notifications", description: "हाल की सूचनाएँ (Notifications) पढ़ें।", inputSchema: { type: "object", properties: { limit: { type: "number" } } } },
+  { name: "mab_clipboard_read", description: "क्लिपबोर्ड सामग्री पढ़ें।", inputSchema: { type: "object", properties: {} } },
+  { name: "mab_clipboard_write", description: "क्लिपबोर्ड में टेक्स्ट लिखें।", inputSchema: { type: "object", required: ["text"], properties: { text: { type: "string" } } } },
+  { name: "mab_multi_action", description: "एक ही कॉल में 1–10 क्रमबद्ध क्रियाएँ चलाएँ।", inputSchema: { type: "object", required: ["steps"], properties: { steps: { type: "array" }, continueOnError: { type: "boolean" } } } },
+  // Lifecycle, OTA Self-Update, APK Install, Pause/Resume/Restart (L3 Permission Gated)
+  { name: "mab_self_update", description: "MAB Bridge APK को GitHub नवीनतम रिलीज़ (या दिए गए URL) से स्वतः डाउनलोड व साइलेंट अपडेट करें (L3 — उपयोगकर्ता की अनुमति आवश्यक)।", inputSchema: { type: "object", properties: { url: { type: "string" }, sha256: { type: "string" } } } },
+  { name: "mab_install_apk", description: "किसी भी APK को URL से डाउनलोड कर फोन पर इंस्टॉल करें (L3 — उपयोगकर्ता की अनुमति आवश्यक)।", inputSchema: { type: "object", required: ["url"], properties: { url: { type: "string" }, sha256: { type: "string" } } } },
+  { name: "mab_force_stop", description: "ऐप को बलपूर्वक बंद करें (L3 — उपयोगकर्ता की अनुमति आवश्यक)।", inputSchema: { type: "object", required: ["app"], properties: { app: { type: "string" } } } },
+  { name: "mab_bridge_pause", description: "MAB Bridge को विराम (Pause) मोड में डालें — सभी क्रियाएँ रुकेंगी पर नियंत्रण-चैनल सुनता रहेगा (L3 — अनुमति आवश्यक)।", inputSchema: { type: "object", properties: {} } },
+  { name: "mab_bridge_resume", description: "विराम में रखे MAB Bridge को पुनः सक्रिय (Resume) करें (L3 — अनुमति आवश्यक)।", inputSchema: { type: "object", properties: {} } },
+  { name: "mab_bridge_reconnect", description: "फोन के क्लाउड WebSocket को ताज़ा रीकनेक्ट करें।", inputSchema: { type: "object", properties: {} } },
+  { name: "mab_bridge_restart", description: "फोन पर MAB Bridge सेवा को पूरी तरह रीस्टार्ट करें (L3 — अनुमति आवश्यक)।", inputSchema: { type: "object", properties: {} } },
+  { name: "mab_confirm", description: "उपयोगकर्ता की स्पष्ट अनुमति मिलने के बाद CONFIRMATION_REQUIRED के confId को स्वीकृत कर क्रिया चलाएँ।", inputSchema: { type: "object", required: ["confId"], properties: { confId: { type: "string" } } } },
+  // Cloud Memory
+  { name: "mab_memory_write", description: "क्लाउड स्मृति में जानकारी सहेजें (सैंडबॉक्स रीसेट के बाद भी सुरक्षित)।", inputSchema: { type: "object", required: ["type", "key", "value"], properties: { type: { type: "string" }, key: { type: "string" }, value: {}, tags: { type: "array", items: { type: "string" } } } } },
+  { name: "mab_memory_search", description: "क्लाउड स्मृति में खोजें।", inputSchema: { type: "object", properties: { q: { type: "string" }, type: { type: "string" }, limit: { type: "number" } } } },
+  { name: "mab_memory_forget", description: "क्लाउड स्मृति से रिकॉर्ड हटाएँ।", inputSchema: { type: "object", properties: { id: { type: "string" }, type: { type: "string" }, key: { type: "string" } } } },
+];
+
+const TOOL_TO_OP: Record<string, string> = {
+  mab_screen: "screen",
+  mab_tap: "tap",
+  mab_double_tap: "double-tap",
+  mab_long_press: "long-press",
+  mab_swipe: "swipe",
+  mab_drag: "drag",
+  mab_type: "type",
+  mab_scroll: "scroll",
+  mab_find: "find",
+  mab_scroll_to_text: "scroll-to-text",
+  mab_wait_for_text: "wait-for-text",
+  mab_open_app: "open-app",
+  mab_open_url: "open-url",
+  mab_back: "back",
+  mab_home: "home",
+  mab_recents: "recents",
+  mab_wake: "wake",
+  mab_lock: "lock",
+  mab_volume: "volume",
+  mab_brightness: "brightness",
+  mab_battery: "battery",
+  mab_device_specs: "device-specs",
+  mab_apps_list: "apps-list",
+  mab_app_info: "app-info",
+  mab_files_list: "files-list",
+  mab_notifications: "notifications",
+  mab_clipboard_read: "clipboard-read",
+  mab_clipboard_write: "clipboard-write",
+  mab_self_update: "self-update",
+  mab_install_apk: "install-apk",
+  mab_force_stop: "force-stop",
+  mab_bridge_pause: "bridge-pause",
+  mab_bridge_resume: "bridge-resume",
+  mab_bridge_reconnect: "bridge-reconnect",
+  mab_bridge_restart: "bridge-restart",
+};
+
+async function buildFullStatus() {
+  const dev = await getDeviceRow();
+  let livePing: Record<string, unknown> | null = null;
+  try {
+    const t0 = Date.now();
+    const p = await dispatchToPhone("bridge-status", {}, 3000);
+    livePing = { liveConnected: true, rttMs: Date.now() - t0, ...p };
+  } catch {
+    livePing = { liveConnected: false };
+  }
+  return {
+    service: "mab-hub",
+    version: "2.0.0",
+    architecture: "zero-termux-cloud-relay",
+    latestApkUrl: DEFAULT_APK_URL,
+    device: dev,
+    live: livePing,
+  };
+}
+
+async function callMcpTool(name: string, args: Record<string, unknown>) {
+  if (name === "mab_status") return { content: [{ type: "text", text: JSON.stringify(await buildFullStatus()) }] };
+  if (name === "mab_screenshot") {
+    const d = await executeOp("screenshot", args);
+    return {
+      content: [
+        { type: "image", mimeType: "image/jpeg", data: d.base64 },
+        { type: "text", text: JSON.stringify({ width: d.width, height: d.height, via: d.via || "capture" }) },
+      ],
+    };
+  }
+  if (name === "mab_find_tap") return { content: [{ type: "text", text: JSON.stringify(await handleFindTap(args)) }] };
+  if (name === "mab_multi_action") return { content: [{ type: "text", text: JSON.stringify(await handleMultiAction(args)) }] };
+  if (name === "mab_confirm") {
+    const c = await consumeConfirmation(String(args.confId || ""));
+    if (!c) throw new HubError(404, "CONFIRM_NOT_FOUND", "पुष्टि टोकन अमान्य या समय-समाप्त है");
+    const res = await executeOp(c.action, c.args, true);
+    return { content: [{ type: "text", text: JSON.stringify({ confirmed: true, action: c.action, data: res }) }] };
+  }
+  if (name === "mab_memory_write") return { content: [{ type: "text", text: JSON.stringify(await memoryOp("write", args)) }] };
+  if (name === "mab_memory_search") return { content: [{ type: "text", text: JSON.stringify(await memoryOp("search", args)) }] };
+  if (name === "mab_memory_forget") return { content: [{ type: "text", text: JSON.stringify(await memoryOp("forget", args)) }] };
+
+  const mapped = TOOL_TO_OP[name];
+  if (!mapped) throw new HubError(400, "UNKNOWN_TOOL", `अज्ञात टूल: ${name}`);
+  const out = await executeOp(mapped, args);
+  return { content: [{ type: "text", text: JSON.stringify(out) }] };
+}
+
+// ---- Main HTTP Router ----
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+
+  const url = new URL(req.url);
+  // Normalize path after /mab-hub
+  const rawPath = url.pathname.replace(/^\/functions\/v1\/mab-hub/, "").replace(/^\/mab-hub/, "") || "/";
+
+  try {
+    // 1. Public Health & Keep-Alive (touches Postgres so project NEVER pauses in 7 days!)
+    if (req.method === "GET" && (rawPath === "/" || rawPath === "/v1/health")) {
+      const dev = await getDeviceRow();
+      return jsonRes({
+        ok: true,
+        service: "mab-hub",
+        version: "2.0.0",
+        zeroTermux: true,
+        deviceStatus: dev?.status || "offline",
+        desiredState: dev?.desired_state || "running",
+        appVersion: dev?.app_version || null,
+        lastSeenAt: dev?.last_seen_at || null,
+        ts: Date.now(),
+      });
+    }
+
+    // 2. Public redirect to latest signed APK for easy one-tap download
+    if (req.method === "GET" && rawPath === "/apk/latest") {
+      return Response.redirect(DEFAULT_APK_URL, 302);
+    }
+
+    // ---- All routes below require Bearer MAB_API_KEY ----
+    if (!checkBearer(req)) {
+      return jsonRes({ ok: false, error: { code: "UNAUTHORIZED", message: "अमान्य या अनुपस्थित Authorization Bearer कुंजी" } }, 401);
+    }
+
+    // 3. Phone APK Sync / Fallback Mailbox Poll
+    if (req.method === "POST" && rawPath === "/device/sync") {
+      const body = await req.json().catch(() => ({}));
+      await pruneStale();
+      const existing = await getDeviceRow();
+      const patch: Record<string, unknown> = {
+        last_seen_at: new Date().toISOString(),
+      };
+      if (typeof body.status === "string") patch.status = body.status;
+      if (typeof body.applied_seq === "number") patch.applied_seq = body.applied_seq;
+      if (typeof body.model === "string") patch.model = body.model;
+      if (typeof body.android === "string") patch.android_version = body.android;
+      if (typeof body.app === "string") patch.app_version = body.app;
+      if (typeof body.versionCode === "number") patch.version_code = body.versionCode;
+      if (typeof body.foreground === "string") patch.foreground_app = body.foreground;
+      if (typeof body.battery === "number") patch.battery_pct = body.battery;
+      if (typeof body.charging === "boolean") patch.charging = body.charging;
+      if (typeof body.a11y === "boolean") patch.a11y_on = body.a11y;
+      if (typeof body.canInstall === "boolean") patch.can_install_pkgs = body.canInstall;
+      if (typeof body.ignoringBatteryOpt === "boolean") patch.ignoring_battery_opt = body.ignoringBatteryOpt;
+      if (typeof body.wsUp === "boolean") patch.ws_up = body.wsUp;
+      await updateDeviceRow(patch);
+
+      const nowIso = new Date().toISOString();
+      const cmdRes = await dbRest(
+        `mab_commands?device_id=eq.default&status=eq.pending&expires_at=gt.${encodeURIComponent(nowIso)}&order=created_at.asc&limit=5`,
+      );
+      const commands = cmdRes.ok ? await cmdRes.json() : [];
+      return jsonRes({
+        ok: true,
+        desired_state: existing?.desired_state || "running",
+        desired_seq: existing?.desired_seq || 0,
+        channel: MAB_CHANNEL,
+        commands,
+      });
+    }
+
+    // 4. Phone APK Fallback Mailbox Reply
+    if (req.method === "POST" && rawPath === "/device/reply") {
+      const body = await req.json();
+      const cmdId = String(body.id || "");
+      if (!cmdId) return jsonRes({ ok: false, error: "missing id" }, 400);
+      await dbRest(`mab_commands?id=eq.${encodeURIComponent(cmdId)}`, {
+        method: "PATCH",
+        headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({
+          status: "done",
+          result_json: typeof body.result === "string" ? body.result : JSON.stringify(body.result),
+        }),
+      });
+      return jsonRes({ ok: true });
+    }
+
+    // 5. MCP Streamable HTTP Endpoint (JSON-RPC 2.0)
+    if (req.method === "POST" && rawPath === "/mcp") {
+      const rpc = await req.json();
+      const id = rpc.id ?? null;
+      const method = rpc.method as string;
+
+      if (method === "initialize") {
+        return jsonRes({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            protocolVersion: "2024-11-05",
+            capabilities: { tools: {} },
+            serverInfo: { name: "mab-cloud-hub", version: "2.0.0" },
+            instructions:
+              "MAB v2.0 शून्य-Termux क्लाउड ब्रिज। संवेदनशील व L3 क्रियाओं (APK इंस्टॉल/अपडेट, पॉज़, रीस्टार्ट, बैंकिंग/संदेश) पर CONFIRMATION_REQUIRED मिले तो पहले उपयोगकर्ता से स्पष्ट अनुमति लें और केवल सहमति मिलने पर ही mab_confirm चलाएँ।",
+          },
+        });
+      }
+      if (method === "notifications/initialized") {
+        return new Response(null, { status: 202, headers: CORS });
+      }
+      if (method === "ping") {
+        return jsonRes({ jsonrpc: "2.0", id, result: {} });
+      }
+      if (method === "tools/list") {
+        return jsonRes({ jsonrpc: "2.0", id, result: { tools: MCP_TOOLS } });
+      }
+      if (method === "tools/call") {
+        const toolName = rpc.params?.name as string;
+        const toolArgs = (rpc.params?.arguments || {}) as Record<string, unknown>;
+        try {
+          const result = await callMcpTool(toolName, toolArgs);
+          return jsonRes({ jsonrpc: "2.0", id, result });
+        } catch (e) {
+          const he = e instanceof HubError ? e : new HubError(500, "INTERNAL_ERROR", String((e as Error)?.message || e));
+          return jsonRes({
+            jsonrpc: "2.0",
+            id,
+            result: {
+              isError: true,
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({ error: { code: he.code, message: he.message, ...(he.data ? { data: he.data } : {}) } }),
+                },
+              ],
+            },
+          });
+        }
+      }
+      return jsonRes({ jsonrpc: "2.0", id, error: { code: -32601, message: `Unknown method: ${method}` } }, 400);
+    }
+
+    // 6. REST API Endpoints (/v1/status, /v1/confirm, /v1/op, /v1/<op>)
+    if (req.method === "GET" && rawPath === "/v1/status") {
+      return jsonRes({ ok: true, data: await buildFullStatus() });
+    }
+
+    if (req.method === "POST" && rawPath === "/v1/confirm") {
+      const body = await req.json();
+      const c = await consumeConfirmation(String(body.confId || ""));
+      if (!c) throw new HubError(404, "CONFIRM_NOT_FOUND", "पुष्टि टोकन अमान्य या समय-समाप्त है");
+      const data = await executeOp(c.action, c.args, true);
+      return jsonRes({ ok: true, confirmed: true, action: c.action, data });
+    }
+
+    if (req.method === "POST" && rawPath === "/v1/find-tap") {
+      const body = await req.json().catch(() => ({}));
+      return jsonRes({ ok: true, data: await handleFindTap(body) });
+    }
+
+    if (req.method === "POST" && rawPath === "/v1/multi-action") {
+      const body = await req.json().catch(() => ({}));
+      return jsonRes({ ok: true, data: await handleMultiAction(body) });
+    }
+
+    if (req.method === "POST" && rawPath.startsWith("/v1/memory/")) {
+      const m = rawPath.slice("/v1/memory/".length) as "write" | "search" | "forget" | "stats";
+      const body = await req.json().catch(() => ({}));
+      return jsonRes({ ok: true, data: await memoryOp(m, body) });
+    }
+
+    if (req.method === "POST" && rawPath === "/v1/op") {
+      const body = await req.json();
+      const data = await executeOp(String(body.op || ""), body.args || {});
+      return jsonRes({ ok: true, data });
+    }
+
+    if (req.method === "POST" && rawPath.startsWith("/v1/")) {
+      const opName = rawPath.slice(4);
+      const body = await req.json().catch(() => ({}));
+      const data = await executeOp(opName, body);
+      return jsonRes({ ok: true, data });
+    }
+
+    return jsonRes({ ok: false, error: { code: "NOT_FOUND", message: `अज्ञात मार्ग: ${rawPath}` } }, 404);
+  } catch (e) {
+    if (e instanceof HubError) {
+      return jsonRes(
+        { ok: false, error: { code: e.code, message: e.message, ...(e.data ? { data: e.data } : {}) } },
+        e.status,
+      );
+    }
+    return jsonRes({ ok: false, error: { code: "INTERNAL_ERROR", message: String((e as Error)?.message || e) } }, 500);
+  }
+});

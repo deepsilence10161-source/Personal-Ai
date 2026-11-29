@@ -1,28 +1,52 @@
 package dev.mab.bridge
 
+import android.app.ActivityManager
+import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
-import android.content.IntentSender
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
 import android.os.BatteryManager
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.os.StatFs
 import android.provider.MediaStore
 import android.provider.Settings
+import android.widget.Toast
+import java.io.File
+import java.util.concurrent.TimeUnit
+import java.util.zip.ZipFile
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 
 object CommandExecutor {
     private val APP_RE = Regex("^[A-Za-z][A-Za-z0-9._]+$")
 
+    private val dlHttp = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
     class OpException(val code: String, message: String) : Exception(message)
 
-    fun execute(op: String, args: JSONObject): JSONObject {
+    fun execute(ctx: Context, op: String, args: JSONObject): JSONObject {
         return try {
-            JSONObject().put("ok", true).put("data", exec(op, args))
+            JSONObject().put("ok", true).put("data", exec(ctx, op, args))
         } catch (e: OpException) {
             err(e.code, e.message ?: "त्रुटि")
         } catch (e: Exception) {
@@ -47,24 +71,48 @@ object CommandExecutor {
                 "Accessibility सेवा चालू नहीं है — ऐप में 'Accessibility चालू करें' दबाएँ"
             )
 
-    private fun exec(op: String, args: JSONObject): JSONObject {
+    private fun exec(ctx: Context, op: String, args: JSONObject): JSONObject {
+        // वे क्रियाएँ जिन्हें Accessibility की आवश्यकता नहीं है (तब भी चलेंगी जब A11y बंद हो!)
+        when (op) {
+            "ping" -> return JSONObject().put("done", true).put("ts", System.currentTimeMillis())
+            "battery" -> return battery(ctx)
+            "device-specs" -> return deviceSpecs(ctx)
+            "apps-list" -> return appsList(ctx)
+            "app-info" -> return appInfo(ctx, args.optString("app"))
+            "clipboard-read" -> return clipboardRead(ctx)
+            "clipboard-write" -> return clipboardWrite(ctx, args)
+            "files-list" -> return filesList(ctx, args)
+            "notifications" -> return notifications(args)
+            "volume" -> return volume(ctx, args)
+            "brightness" -> return brightness(ctx, args)
+            "open-app" -> return openApp(ctx, args.optString("app"))
+            "open-url" -> return openUrl(ctx, args.optString("url"))
+            "wake" -> return wakeScreen(ctx)
+            "toast" -> return showToast(ctx, args.optString("text"))
+            "force-stop" -> return forceStop(args.optString("app"))
+            "install-apk" -> return installApk(ctx, args)
+            "self-update" -> {
+                val u = args.optString("url").ifBlank { CloudDefaults.DEFAULT_APK_URL }
+                return installApk(ctx, JSONObject(args.toString()).put("url", u))
+            }
+        }
+
+        // स्क्रीनशॉट: पहले MediaProjection (यदि सक्रिय हो), अन्यथा Android 11+ Accessibility बिना-पॉपअप स्क्रीनशॉट!
+        if (op == "screenshot") {
+            val maxW = args.optInt("maxWidth", 720)
+            val qual = args.optInt("quality", 55)
+            ScreenCapture.grab(maxW, qual)?.let { return it.put("via", "mediaProjection") }
+            val a = a11y()
+            a.grabScreenshotA11y(maxW, qual)?.let { return it }
+            throw OpException(
+                "CAPTURE_UNAVAILABLE",
+                "स्क्रीनशॉट उपलब्ध नहीं हो सका — सुनिश्चित करें Accessibility चालू है (या Android 10 से पुराने फोन पर स्क्रीन कैप्चर अनुमति दें)"
+            )
+        }
+
+        // शेष सभी UI/स्पर्श क्रियाएँ Accessibility से चलती हैं
         val a = a11y()
         return when (op) {
-            "apps-list" -> appsList(a)
-            "battery" -> battery(a)
-            "clipboard-read" -> clipboardRead(a)
-            "clipboard-write" -> clipboardWrite(a, args)
-            "files-list" -> filesList(a, args)
-            "notifications" -> notifications(args)
-            "open-app" -> openApp(a, args.optString("app"))
-            "screenshot" -> ScreenCapture.grab(
-                args.optInt("maxWidth", 720),
-                args.optInt("quality", 55)
-            )
-                ?: throw OpException(
-                    "CAPTURE_UNAVAILABLE",
-                    "स्क्रीन-कैप्चर उपलब्ध नहीं — ऐप में 'स्क्रीन कैप्चर अनुमति' दबाएँ"
-                )
             "screen" -> a.snapshot(args.optInt("maxNodes", 140))
             "scroll" -> scroll(a, args.optString("direction", "down")).apply {
                 put("foreground", a.getLastPackage())
@@ -75,24 +123,34 @@ object CommandExecutor {
                 .put("done", a.gestureLongPress(coord(args, "x"), coord(args, "y"), args.optLong("durationMs", 600)))
                 .put("foreground", a.getLastPackage())
             "swipe" -> JSONObject()
-                .put("done", a.gestureSwipe(
-                    coord(args, "x1"), coord(args, "y1"),
-                    coord(args, "x2"), coord(args, "y2"),
-                    args.optLong("durationMs", 300)
-                ))
+                .put(
+                    "done",
+                    a.gestureSwipe(
+                        coord(args, "x1"), coord(args, "y1"),
+                        coord(args, "x2"), coord(args, "y2"),
+                        args.optLong("durationMs", 300)
+                    )
+                )
                 .put("foreground", a.getLastPackage())
-            "back" -> JSONObject().put("done", a.globalBack())
-            "home" -> JSONObject().put("done", a.globalHome())
             "double-tap" -> JSONObject()
                 .put("done", a.gestureDoubleTap(coord(args, "x"), coord(args, "y")))
                 .put("foreground", a.getLastPackage())
             "drag" -> JSONObject()
-                .put("done", a.gestureDrag(
-                    coord(args, "x1"), coord(args, "y1"),
-                    coord(args, "x2"), coord(args, "y2"),
-                    args.optLong("durationMs", 1500L)
-                ))
+                .put(
+                    "done",
+                    a.gestureDrag(
+                        coord(args, "x1"), coord(args, "y1"),
+                        coord(args, "x2"), coord(args, "y2"),
+                        args.optLong("durationMs", 1500L)
+                    )
+                )
                 .put("foreground", a.getLastPackage())
+            "back" -> JSONObject().put("done", a.globalBack())
+            "home" -> JSONObject().put("done", a.globalHome())
+            "recents" -> JSONObject().put("done", a.globalRecents())
+            "notifications-shade" -> JSONObject().put("done", a.globalNotifications())
+            "quick-settings" -> JSONObject().put("done", a.globalQuickSettings())
+            "lock" -> JSONObject().put("done", a.globalLock())
             "find" -> {
                 val t = args.optString("text").ifEmpty { null }
                 val d = args.optString("desc").ifEmpty { null }
@@ -113,13 +171,6 @@ object CommandExecutor {
                 args.optLong("timeoutMs", 5000L),
                 args.optLong("pollMs", 500L)
             )
-            "app-info" -> appInfo(a, args.optString("app"))
-            "force-stop" -> forceStop(a, args.optString("app"))
-            "install-apk" -> installApk(a, args)
-            // v1.4 native device-control ops (बिना Termux/root)
-            "volume" -> volume(a, args)
-            "lock" -> JSONObject().put("done", a.globalLock())
-            "brightness" -> brightness(a, args)
             "type" -> {
                 val text = args.optString("text")
                 if (text.isEmpty() || text.length > 500)
@@ -128,7 +179,6 @@ object CommandExecutor {
                     .put("done", a.typeText(text, args.optString("mode", "replace")))
                     .put("foreground", a.getLastPackage())
             }
-            "ping" -> JSONObject().put("done", true)
             else -> throw OpException("UNKNOWN_OP", "अज्ञात op: $op")
         }
     }
@@ -148,30 +198,61 @@ object CommandExecutor {
         return JSONObject().put("done", done).put("direction", dir)
     }
 
-    private fun openApp(a: MabAccessibilityService, pkg: String): JSONObject {
+    private fun openApp(ctx: Context, pkg: String): JSONObject {
         if (!APP_RE.matches(pkg))
             throw OpException("VALIDATION", "app package-name अमान्य (जैसे com.example.app)")
         val target = if (pkg == "settings") "com.android.settings" else pkg
-        val intent = a.packageManager.getLaunchIntentForPackage(target)
+        val intent = ctx.packageManager.getLaunchIntentForPackage(target)
             ?: throw OpException("APP_NOT_FOUND", "इस फोन पर ऐप नहीं मिला: $target")
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        a.startActivity(intent)
-        val deadline = System.currentTimeMillis() + 5000
+        ctx.startActivity(intent)
+
+        val a = A11y.service
         var verified = false
         var foreground: String? = null
-        while (System.currentTimeMillis() < deadline) {
-            foreground = a.getLastPackage()
-            if (foreground == target) {
-                verified = true
-                break
+        if (a != null) {
+            val deadline = System.currentTimeMillis() + 4500L
+            while (System.currentTimeMillis() < deadline) {
+                foreground = a.getLastPackage()
+                if (foreground == target) {
+                    verified = true
+                    break
+                }
+                Thread.sleep(220)
             }
-            Thread.sleep(250)
         }
         return JSONObject()
             .put("launched", true)
             .put("app", target)
             .put("verified", verified)
-            .put("foreground", foreground)
+            .put("foreground", foreground ?: "")
+    }
+
+    private fun openUrl(ctx: Context, url: String): JSONObject {
+        if (url.isBlank()) throw OpException("VALIDATION", "url आवश्यक है")
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ctx.startActivity(intent)
+        return JSONObject().put("opened", true).put("url", url)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun wakeScreen(ctx: Context): JSONObject {
+        val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val wl = pm.newWakeLock(
+            PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+            "mab:wake"
+        )
+        wl.acquire(5000L)
+        return JSONObject().put("interactive", pm.isInteractive).put("woke", true)
+    }
+
+    private fun showToast(ctx: Context, msg: String): JSONObject {
+        if (msg.isBlank()) throw OpException("VALIDATION", "text आवश्यक है")
+        val clean = msg.take(160)
+        Handler(Looper.getMainLooper()).post {
+            Toast.makeText(ctx, clean, Toast.LENGTH_SHORT).show()
+        }
+        return JSONObject().put("shown", true).put("text", clean)
     }
 
     private fun battery(ctx: Context): JSONObject {
@@ -181,23 +262,64 @@ object CommandExecutor {
             .put("charging", bm.isCharging)
     }
 
+    private fun deviceSpecs(ctx: Context): JSONObject {
+        val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val memInfo = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(memInfo)
+
+        val stat = StatFs(Environment.getDataDirectory().path)
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val caps = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+        val netType = when {
+            caps == null -> "none"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+            else -> "other"
+        }
+
+        val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val pInfo = try { ctx.packageManager.getPackageInfo(ctx.packageName, 0) } catch (_: Exception) { null }
+        val vCode = if (Build.VERSION.SDK_INT >= 28) (pInfo?.longVersionCode ?: 0L) else (pInfo?.versionCode?.toLong() ?: 0L)
+
+        return JSONObject()
+            .put("manufacturer", Build.MANUFACTURER)
+            .put("model", Build.MODEL)
+            .put("android", Build.VERSION.RELEASE)
+            .put("sdkInt", Build.VERSION.SDK_INT)
+            .put("mabVersion", pInfo?.versionName ?: "2.0.0")
+            .put("mabVersionCode", vCode)
+            .put("ramTotalMb", memInfo.totalMem / (1024 * 1024))
+            .put("ramAvailMb", memInfo.availMem / (1024 * 1024))
+            .put("storageFreeMb", stat.availableBytes / (1024 * 1024))
+            .put("storageTotalMb", stat.totalBytes / (1024 * 1024))
+            .put("network", netType)
+            .put("interactive", pm?.isInteractive == true)
+            .put("permissions", JSONObject()
+                .put("accessibility", A11y.service != null)
+                .put("notificationListener", MabNotificationListener.getInstance() != null)
+                .put("installUnknownApps", ctx.packageManager.canRequestPackageInstalls())
+                .put("ignoringBatteryOptimizations", pm?.isIgnoringBatteryOptimizations(ctx.packageName) == true)
+                .put("writeSettings", Settings.System.canWrite(ctx))
+            )
+    }
+
     private fun appInfo(ctx: Context, pkg: String): JSONObject {
+        if (pkg.isBlank()) throw OpException("VALIDATION", "app आवश्यक है")
         val pm = ctx.packageManager
         return try {
             val info = pm.getPackageInfo(pkg, 0)
+            val vCode = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
             JSONObject()
                 .put("app", pkg)
                 .put("installed", true)
                 .put("versionName", info.versionName ?: "")
-                .put("versionCode", info.versionCode)
+                .put("versionCode", vCode)
         } catch (_: Exception) {
             JSONObject().put("app", pkg).put("installed", false)
         }
     }
 
-    private fun forceStop(ctx: Context, pkg: String): JSONObject {
-        // forceStopPackage hidden system API hai — normal app use nahi kar sakta।
-        // Rooted device (su) पर `am force-stop` shell से reliable hai; root न होने पर honest failure।
+    private fun forceStop(pkg: String): JSONObject {
         return try {
             val p = ProcessBuilder("su", "-c", "am force-stop \"$pkg\"")
                 .redirectErrorStream(true)
@@ -212,47 +334,160 @@ object CommandExecutor {
     }
 
     /**
-     * APK install via PackageInstaller session API (no root needed).
-     * source: url (download to cache) या path (app-readable file).
-     * requires REQUEST_INSTALL_PACKAGES permission. Result via InstallReceiver.
-     * Returns {status:"pending", session, source} immediately; final result is async.
+     * MAB v2.0 साइलेंट सेल्फ़-अपडेट एवं APK इंस्टॉलर (बिना Termux / बिना Root)।
+     * - OkHttp से विश्वसनीय डाउनलोड + ZIP/classes.dex व वैकल्पिक SHA-256 सत्यापन
+     * - PackageInstaller.SessionParams.MODE_FULL_INSTALL + USER_ACTION_NOT_REQUIRED (API 31+)
+     * - सेल्फ़-अपडेट में पहले उत्तर भेजता है और 450ms बाद commit करता है ताकि उत्तर खो न जाए,
+     *   और अपडेट पूर्ण होते ही BootReceiver (MY_PACKAGE_REPLACED) सेवा को 2 सेकंड में पुनः जोड़ देता है।
      */
-    private fun installApk(ctx: Context, args: org.json.JSONObject): JSONObject {
+    private fun installApk(ctx: Context, args: JSONObject): JSONObject {
         val url = args.optString("url")
         val path = args.optString("path")
-        if (url.isBlank() && path.isBlank()) throw OpException("VALIDATION", "install-apk: url या path आवश्यक")
-        return try {
-            val pi = ctx.getSystemService(PackageInstaller::class.java) ?: run {
-                return JSONObject().put("status", "error")
-                    .put("error", "PackageInstaller service unavailable")
-            }
-            val params = PackageInstaller.SessionParams(
-                2 // PackageInstaller.SessionParams.FLAG_INSTALL_REPLACE_EXISTING
-            )
-            val sessionId = pi.createSession(params)
-            val intentSender = android.app.PendingIntent.getBroadcast(
-                ctx, sessionId,
-                Intent("dev.mab.bridge.INSTALL_RESULT").setPackage(ctx.packageName),
-                android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT
-            ).intentSender
-            pi.openSession(sessionId).use { session ->
-                val cacheFile = java.io.File(ctx.cacheDir, "install-$sessionId.apk")
-                if (url.isNotBlank()) {
-                    java.net.URL(url).openStream().use { input ->
-                        cacheFile.outputStream().use { output -> input.copyTo(output) }
+        val expectedSha = args.optString("sha256").trim().lowercase()
+        if (url.isBlank() && path.isBlank()) {
+            throw OpException("VALIDATION", "install-apk: url या path आवश्यक")
+        }
+
+        if (!ctx.packageManager.canRequestPackageInstalls()) {
+            try {
+                ctx.startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:${ctx.packageName}")
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            } catch (_: Exception) {}
+            return JSONObject()
+                .put("status", "permission_needed")
+                .put("openedSettings", true)
+                .put("message", "अज्ञात ऐप इंस्टॉल की अनुमति बंद है — फोन पर सेटिंग खोल दी गई है, कृपया स्विच चालू करें")
+        }
+
+        val pi = ctx.getSystemService(PackageInstaller::class.java)
+            ?: throw OpException("INSTALLER_UNAVAILABLE", "PackageInstaller सेवा उपलब्ध नहीं है")
+
+        val cacheFile = File(ctx.cacheDir, "mab_pkg_${System.currentTimeMillis()}.apk")
+        try {
+            if (url.isNotBlank()) {
+                Status.post("APK डाउनलोड हो रहा है…")
+                val req = Request.Builder().url(url).build()
+                dlHttp.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        throw OpException("DOWNLOAD_FAILED", "APK डाउनलोड विफल: HTTP ${resp.code}")
                     }
-                } else {
-                    java.io.File(path).copyTo(cacheFile, overwrite = true)
+                    val body = resp.body ?: throw OpException("DOWNLOAD_EMPTY", "खाली उत्तर मिला")
+                    cacheFile.outputStream().use { out -> body.byteStream().copyTo(out) }
                 }
-                session.openWrite("base.apk", 0, cacheFile.length()).use { fos ->
-                    cacheFile.inputStream().use { it.copyTo(fos) }
-                }
-                session.commit(intentSender)
+            } else {
+                val src = File(path)
+                if (!src.exists()) throw OpException("FILE_NOT_FOUND", "फाइल नहीं मिली: $path")
+                src.copyTo(cacheFile, overwrite = true)
             }
-            JSONObject().put("status", "pending").put("session", sessionId)
-                .put("source", url.ifBlank { path })
+
+            if (cacheFile.length() < 20_000L) {
+                cacheFile.delete()
+                throw OpException("INVALID_APK", "APK फाइल बहुत छोटी या अपूर्ण है (${cacheFile.length()} bytes)")
+            }
+
+            // सत्यापित करें कि यह वैध APK (ZIP + classes.dex) है
+            ZipFile(cacheFile).use { zf ->
+                if (zf.getEntry("classes.dex") == null || zf.getEntry("AndroidManifest.xml") == null) {
+                    throw OpException("INVALID_APK", "अमान्य APK — classes.dex या AndroidManifest अनुपस्थित")
+                }
+            }
+
+            val actualSha = CloudDefaults.sha256FileHex(cacheFile)
+            if (expectedSha.isNotEmpty() && actualSha != expectedSha) {
+                cacheFile.delete()
+                throw OpException("SHA256_MISMATCH", "SHA-256 मेल नहीं खाया (expected=$expectedSha, got=$actualSha)")
+            }
+
+            @Suppress("DEPRECATION")
+            val archiveInfo = if (Build.VERSION.SDK_INT >= 33) {
+                ctx.packageManager.getPackageArchiveInfo(
+                    cacheFile.absolutePath,
+                    PackageManager.PackageInfoFlags.of(0)
+                )
+            } else {
+                ctx.packageManager.getPackageArchiveInfo(cacheFile.absolutePath, 0)
+            }
+            val targetPkg = archiveInfo?.packageName ?: ""
+            val targetVerName = archiveInfo?.versionName ?: ""
+            val targetVerCode = if (Build.VERSION.SDK_INT >= 28) {
+                archiveInfo?.longVersionCode ?: 0L
+            } else {
+                @Suppress("DEPRECATION")
+                archiveInfo?.versionCode?.toLong() ?: 0L
+            }
+
+            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+                if (targetPkg.isNotEmpty()) setAppPackageName(targetPkg)
+                if (Build.VERSION.SDK_INT >= 31) {
+                    setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                }
+            }
+
+            val sessionId = pi.createSession(params)
+            val session = pi.openSession(sessionId)
+            session.openWrite("base.apk", 0, cacheFile.length()).use { fos ->
+                cacheFile.inputStream().use { ins -> ins.copyTo(fos) }
+                session.fsync(fos)
+            }
+
+            val piFlags = if (Build.VERSION.SDK_INT >= 31) {
+                PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val intentSender = PendingIntent.getBroadcast(
+                ctx,
+                sessionId,
+                Intent(ctx, InstallReceiver::class.java).setAction("dev.mab.bridge.INSTALL_RESULT"),
+                piFlags
+            ).intentSender
+
+            val isSelfUpdate = targetPkg == ctx.packageName
+            if (isSelfUpdate) {
+                Status.post("सेल्फ़-अपडेट ($targetVerName) लागू हो रहा है…")
+                Thread {
+                    try {
+                        Thread.sleep(450L)
+                        session.commit(intentSender)
+                        session.close()
+                    } catch (_: Exception) {
+                    } finally {
+                        cacheFile.delete()
+                    }
+                }.start()
+
+                return JSONObject()
+                    .put("status", "committing_self_update")
+                    .put("selfUpdate", true)
+                    .put("session", sessionId)
+                    .put("packageName", targetPkg)
+                    .put("targetVersionName", targetVerName)
+                    .put("targetVersionCode", targetVerCode)
+                    .put("sha256", actualSha)
+                    .put("note", "अपडेट commit हो रहा है — 3–5 सेकंड में ऐप नए संस्करण पर स्वतः जुड़ जाएगा")
+            } else {
+                session.commit(intentSender)
+                session.close()
+                cacheFile.delete()
+                return JSONObject()
+                    .put("status", "committed")
+                    .put("selfUpdate", false)
+                    .put("session", sessionId)
+                    .put("packageName", targetPkg)
+                    .put("targetVersionName", targetVerName)
+                    .put("targetVersionCode", targetVerCode)
+                    .put("sha256", actualSha)
+            }
+        } catch (e: OpException) {
+            cacheFile.delete()
+            throw e
         } catch (e: Exception) {
-            JSONObject().put("status", "error").put("error", e.message ?: "")
+            cacheFile.delete()
+            throw OpException("INSTALL_ERROR", "APK इंस्टॉल विफल: ${e.message}")
         }
     }
 
@@ -278,7 +513,7 @@ object CommandExecutor {
         return JSONObject()
             .put("text", text.take(4000))
             .put("items", clip.itemCount)
-            .put("note", if (text.isEmpty()) "सामग्री खाली या OS द्वारा सीमित (background-पाठ-सीमा)" else "")
+            .put("note", if (text.isEmpty()) "सामग्री खाली या OS द्वारा सीमित" else "")
     }
 
     private fun clipboardWrite(ctx: Context, args: JSONObject): JSONObject {
@@ -299,7 +534,6 @@ object CommandExecutor {
         return listener.snapshot(args.optInt("limit", 20))
     }
 
-    // v1.4 — docs (pdf/doc/xls/txt/...) के लिए MediaStore selection
     private val DOC_MIME_SELECTION = "${MediaStore.Files.FileColumns.MIME_TYPE} IN (?,?,?,?,?,?)"
     private val DOC_MIME_ARGS = arrayOf(
         "application/pdf",
@@ -310,10 +544,6 @@ object CommandExecutor {
         "text/plain",
     )
 
-    /**
-     * v1.4 — असली files-list: MediaStore से images/video/audio/docs पढ़ें (read-only, बिना Termux)।
-     * QUERY_ARG_LIMIT (Bundle query, API 26+) से कैप किया गया — कम RAM, तेज़।
-     */
     private fun filesList(ctx: Context, args: JSONObject): JSONObject {
         val kind = (args.optString("kind").ifEmpty { "images" })
             .takeIf { it in setOf("images", "video", "audio", "docs") } ?: "images"
@@ -333,14 +563,12 @@ object CommandExecutor {
                 MediaStore.MediaColumns.DATE_MODIFIED,
                 MediaStore.MediaColumns.DATA,
             )
-            // 4-arg Bundle overload (API 26+): selection/args/limit/sort सब Bundle में; 5-arg classic
-            // overload sortOrder:String? लेता है, इसलिए Bundle वाला ही सही है (बिना root/extra-perm)।
             val bundle = Bundle().apply {
-                putString(android.content.ContentResolver.QUERY_ARG_SQL_SORT_ORDER, "${MediaStore.MediaColumns.DATE_MODIFIED} DESC")
-                putInt(android.content.ContentResolver.QUERY_ARG_LIMIT, limit)
+                putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, "${MediaStore.MediaColumns.DATE_MODIFIED} DESC")
+                putInt(ContentResolver.QUERY_ARG_LIMIT, limit)
                 if (kind == "docs") {
-                    putString(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION, DOC_MIME_SELECTION)
-                    putStringArray(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, DOC_MIME_ARGS)
+                    putString(ContentResolver.QUERY_ARG_SQL_SELECTION, DOC_MIME_SELECTION)
+                    putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, DOC_MIME_ARGS)
                 }
             }
             ctx.contentResolver.query(uri, cols, bundle, null)?.use { c ->
@@ -349,25 +577,23 @@ object CommandExecutor {
                 val iMod = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
                 val iData = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATA)
                 while (c.moveToNext() && arr.length() < limit) {
-                    arr.put(JSONObject().apply {
-                        put("name", c.getString(iName) ?: "")
-                        put("size", if (c.isNull(iSize)) 0L else c.getLong(iSize))
-                        put("modifiedSec", if (c.isNull(iMod)) 0L else c.getLong(iMod))
-                        put("path", if (c.isNull(iData)) "" else c.getString(iData))
-                    })
+                    arr.put(
+                        JSONObject().apply {
+                            put("name", c.getString(iName) ?: "")
+                            put("size", if (c.isNull(iSize)) 0L else c.getLong(iSize))
+                            put("modifiedSec", if (c.isNull(iMod)) 0L else c.getLong(iMod))
+                            put("path", if (c.isNull(iData)) "" else c.getString(iData))
+                        }
+                    )
                 }
             }
             JSONObject().put("kind", kind).put("count", arr.length()).put("files", arr).put("note", "")
         } catch (e: Exception) {
             JSONObject().put("kind", kind).put("count", arr.length()).put("files", arr)
-                .put("note", "files-list: कुछ मीडिया नहीं पढ़ा जा सका (अनुमति/Android-संस्करण): ${e.message?.take(160)}")
+                .put("note", "files-list त्रुटि: ${e.message?.take(160)}")
         }
     }
 
-    /**
-     * v1.4 — ऑडियो वॉल्यूम पढ़ें/बदलें (AudioManager; बिना root)।
-     * action: get|set|up|down; stream: music|ring|alarm|call|system|notification; level 0–100 (set के लिए)।
-     */
     private fun volume(ctx: Context, args: JSONObject): JSONObject {
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val streamMap = mapOf(
@@ -378,47 +604,59 @@ object CommandExecutor {
             "system" to AudioManager.STREAM_SYSTEM,
             "notification" to AudioManager.STREAM_NOTIFICATION,
         )
-        val key = (args.optString("stream").ifEmpty { "music" }).takeIf { it in streamMap } ?: "music"
-        val s = streamMap[key]!!
-        val action = (args.optString("action").ifEmpty { "get" }).takeIf { it in setOf("get", "set", "up", "down") } ?: "get"
-        val max = am.getStreamMaxVolume(s)
-        val res = JSONObject().put("stream", key).put("max", max)
+        val sName = args.optString("stream").ifEmpty { "music" }.lowercase()
+        val sType = streamMap[sName] ?: AudioManager.STREAM_MUSIC
+        val action = args.optString("action").ifEmpty { "get" }.lowercase()
         val flags = if (args.optBoolean("showUi", false)) AudioManager.FLAG_SHOW_UI else 0
+        val max = am.getStreamMaxVolume(sType).coerceAtLeast(1)
+
         when (action) {
             "set" -> {
-                val lvl = args.optInt("level", -1)
-                if (lvl < 0 || lvl > 100) throw OpException("VALIDATION", "volume: level 0–100 चाहिए")
-                am.setStreamVolume(s, (lvl * max) / 100, flags)
+                val pct = args.optInt("level", -1)
+                if (pct !in 0..100) throw OpException("VALIDATION", "volume level 0–100 चाहिए")
+                val raw = Math.round(pct * max / 100.0).toInt().coerceIn(0, max)
+                am.setStreamVolume(sType, raw, flags)
             }
-            "up" -> am.adjustStreamVolume(s, AudioManager.ADJUST_RAISE, flags)
-            "down" -> am.adjustStreamVolume(s, AudioManager.ADJUST_LOWER, flags)
+            "up" -> am.adjustStreamVolume(sType, AudioManager.ADJUST_RAISE, flags)
+            "down" -> am.adjustStreamVolume(sType, AudioManager.ADJUST_LOWER, flags)
+            "get" -> {}
+            else -> throw OpException("VALIDATION", "action: get|set|up|down")
         }
-        val cur = am.getStreamVolume(s)
-        res.put("current", cur).put("percent", if (max > 0) (cur * 100 / max) else 0)
-        return res
+        val cur = am.getStreamVolume(sType)
+        return JSONObject()
+            .put("stream", sName)
+            .put("current", cur)
+            .put("max", max)
+            .put("percent", Math.round(cur * 100.0 / max).toInt())
     }
 
-    /**
-     * v1.4 — सिस्टम स्क्रीन-ब्राइटनेस पढ़ें (get) और, अगर WRITE_SETTINGS अनुमति हो, बदलें (set)।
-     * बिना अनुमति के error नहीं देता — सिर्फ canWrite:false। बिना root।
-     */
     private fun brightness(ctx: Context, args: JSONObject): JSONObject {
         val cr = ctx.contentResolver
         val canWrite = Settings.System.canWrite(ctx)
-        val cur = try { Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS) } catch (_: Exception) { -1 }
-        val mode = try { Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE) } catch (_: Exception) { -1 }
-        val res = JSONObject().put("current", cur).put("mode", mode).put("canWrite", canWrite)
-        if (args.optString("action", "get") == "set") {
-            if (!canWrite) {
-                res.put("set", false).put("reason", "WRITE_SETTINGS अनुमति नहीं — ऐप को Settings.ACTION_MANAGE_WRITE_SETTINGS से दें")
-                return res
+        val action = args.optString("action").ifEmpty { "get" }.lowercase()
+        var wrote = false
+
+        if (action == "set") {
+            val pct = args.optInt("level", -1)
+            if (pct !in 0..100) throw OpException("VALIDATION", "brightness level 0–100 चाहिए")
+            if (canWrite) {
+                val raw = Math.round(pct * 255.0 / 100.0).toInt().coerceIn(0, 255)
+                Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+                wrote = Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, raw)
             }
-            val lvl = args.optInt("level", -1)
-            if (lvl < 0 || lvl > 100) throw OpException("VALIDATION", "brightness: level 0–100 चाहिए")
-            val b = (lvl * 255) / 100
-            Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, b)
-            res.put("set", true).put("setLevel", b)
+        } else if (action != "get") {
+            throw OpException("VALIDATION", "action: get|set")
         }
-        return res
+
+        val curRaw = try {
+            Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS)
+        } catch (_: Exception) {
+            128
+        }
+        return JSONObject()
+            .put("raw", curRaw)
+            .put("percent", Math.round(curRaw * 100.0 / 255.0).toInt())
+            .put("canWrite", canWrite)
+            .put("updated", wrote)
     }
 }

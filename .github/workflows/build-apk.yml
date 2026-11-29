@@ -3,6 +3,10 @@ name: Build MAB Bridge APK
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - 'releases/**'
+      - '*.md'
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -19,6 +23,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: 'gradle'
 
       - name: Set up Android SDK
         run: |
