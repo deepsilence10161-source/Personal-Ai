@@ -428,14 +428,14 @@ class MabAccessibilityService : AccessibilityService() {
     /** Stable element identity: hash of role(class) + text + desc + id.
      *  Agents use this to re-resolve an element after the UI changed, avoiding stale coordinates. */
     fun elementRef(text: String?, desc: String?, id: String?, className: String?): String {
-        var hash = 2166136261
+        var hash: Long = 2166136261L
         val sig = listOf(
             className?.toString()?.substringAfterLast('.') ?: "",
             text ?: "", desc ?: "", id ?: ""
         ).joinToString("|")
         for (c in sig) {
-            hash = hash xor c.code
-            hash = hash * 16777619
+            hash = hash xor c.code.toLong()
+            hash = hash * 16777619L
         }
         return (hash and 0xFFFFFFFFL).toString(16).padStart(8, "0")
     }
