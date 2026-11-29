@@ -11,7 +11,6 @@ import android.os.Bundle
 import android.util.Base64
 import android.util.Pair
 import android.view.Display
-import android.view.KeyEvent
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -461,23 +460,6 @@ class MabAccessibilityService : AccessibilityService() {
         }
         walk(root, 0)
         return JSONObject().put("count", out.length()).put("items", out)
-    }
-
-    /** Dispatch a raw key event (enter/volume etc). */
-    fun dispatchKey(keyCode: Int): Boolean {
-        val event = KeyEvent.Builder()
-            .setKeyCode(keyCode)
-            .setAction(KeyEvent.ACTION_DOWN)
-            .build()
-        val sent = dispatchKeyEvent(event)
-        if (sent) {
-            val up = KeyEvent.Builder()
-                .setKeyCode(keyCode)
-                .setAction(KeyEvent.ACTION_UP)
-                .build()
-            dispatchKeyEvent(up)
-        }
-        return sent
     }
 
     fun elementInfo(text: String?, desc: String?, id: String?, className: String?, exact: Boolean): JSONObject? {

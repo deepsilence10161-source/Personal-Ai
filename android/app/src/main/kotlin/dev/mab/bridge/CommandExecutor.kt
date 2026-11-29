@@ -108,7 +108,7 @@ object CommandExecutor {
         .put("lastError", ScreenCapture.getLastError())
         .put("cached", ScreenCapture.latestJson() != null)
 
-    /** v2.3: key events — back/home/recents/enter/volume. */
+    /** v2.3: key events — back/home/recents/notifications/volume. */
     private fun keyEvent(ctx: Context, args: JSONObject): JSONObject {
         val key = args.optString("key").lowercase()
         val a = a11y()
@@ -117,10 +117,17 @@ object CommandExecutor {
             "home" -> JSONObject().put("ok", a.globalHome()).put("key", "home")
             "recents" -> JSONObject().put("ok", a.globalRecents()).put("key", "recents")
             "notifications" -> JSONObject().put("ok", a.globalNotifications()).put("key", "notifications")
-            "enter" -> JSONObject().put("ok", a.dispatchKey(android.view.KeyEvent.KEYCODE_ENTER)).put("key", "enter")
-            "volume-up" -> JSONObject().put("ok", a.dispatchKey(android.view.KeyEvent.KEYCODE_VOLUME_UP)).put("key", "volume-up")
-            "volume-down" -> JSONObject().put("ok", a.dispatchKey(android.view.KeyEvent.KEYCODE_VOLUME_DOWN)).put("key", "volume-down")
-            else -> throw OpException("VALIDATION", "key: back|home|recents|enter|volume-up|volume-down")
+            "volume-up" -> {
+                val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+                val ok = am?.adjustVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_RAISE) == true
+                JSONObject().put("ok", ok).put("key", "volume-up")
+            }
+            "volume-down" -> {
+                val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+                val ok = am?.adjustVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_LOWER) == true
+                JSONObject().put("ok", ok).put("key", "volume-down")
+            }
+            else -> throw OpException("VALIDATION", "key: back|home|recents|notifications|volume-up|volume-down")
         }
     }
 
@@ -253,11 +260,14 @@ object CommandExecutor {
             "capture-enable" -> return captureEnable(ctx)
             "capture-status" -> return captureStatus()
             "key-event" -> return keyEvent(ctx, args)
-            "swipe" -> return a11y().gestureSwipe(
-                args.optInt("x1"), args.optInt("y1"),
-                args.optInt("x2"), args.optInt("y2"),
-                args.optLong("durationMs", 300L),
-            )
+            "swipe" -> {
+                val ok = a11y().gestureSwipe(
+                    args.optInt("x1"), args.optInt("y1"),
+                    args.optInt("x2"), args.optInt("y2"),
+                    args.optLong("durationMs", 300L),
+                )
+                return JSONObject().put("ok", ok)
+            }
             "swipe-element" -> return swipeElement(
                 args.optString("text").ifBlank { null },
                 args.optString("desc").ifBlank { null },
@@ -297,24 +307,24 @@ object CommandExecutor {
             var via: String
             var result: JSONObject
             // Fast path: persistent MediaProjection cache — zero capture latency
-            ScreenCapture.latestJson()?.let { cached ->
+            val cached = ScreenCapture.latestJson()
+            if (cached != null) {
                 result = cached
                 via = "mediaProjection-cache"
-            }
-            if (result.optString("via").isBlank()) {
+            } else {
                 val grabbed = ScreenCapture.grab(maxW, qual)
                 if (grabbed != null) {
                     result = grabbed
                     via = "mediaProjection"
                 } else {
-                val a = a11y()
-                result = a.grabScreenshotA11y(maxW, qual)
-                    ?: throw OpException(
-                        "CAPTURE_UNAVAILABLE",
-                        "स्क्रीनशॉट उपलब्ध नहीं हो सका — सुनिश्चित करें Accessibility चालू है (या Android 10 से पुराने फोन पर स्क्रीन कैप्चर अनुमति दें)"
-                    )
-                via = "a11y"
-            }
+                    val a = a11y()
+                    result = a.grabScreenshotA11y(maxW, qual)
+                        ?: throw OpException(
+                            "CAPTURE_UNAVAILABLE",
+                            "स्क्रीनशॉट उपलब्ध नहीं हो सका — सुनिश्चित करें Accessibility चालू है (या Android 10 से पुराने फोन पर स्क्रीन कैप्चर अनुमति दें)"
+                        )
+                    via = "a11y"
+                }
             }
             // Live Screen Viewer — क्लाउड कैश में ताज़ा स्क्रीनशॉट डालें (zero round-trip viewing)
             NodeBridgeService.getInstance()?.pushScreenshotToCloud(result)
