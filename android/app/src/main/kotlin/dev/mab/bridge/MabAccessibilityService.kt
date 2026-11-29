@@ -437,7 +437,7 @@ class MabAccessibilityService : AccessibilityService() {
             hash = hash xor c.code.toLong()
             hash = hash * 16777619L
         }
-        return (hash and 0xFFFFFFFFL).toString(16).padStart(8, "0")
+        return (hash and 0xFFFFFFFFL).toString(16).padStart(8, '0')
     }
 
     /** Tap an element by its stable ref — re-resolves from the current tree (accurate even if UI shifted). */
