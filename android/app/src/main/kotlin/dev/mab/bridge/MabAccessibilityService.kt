@@ -33,6 +33,12 @@ class MabAccessibilityService : AccessibilityService() {
     private val screenshotLock = Any()
     private var lastA11yShotMs = 0L
 
+    // v2.4: tree cache (TTL) for fast screen reads
+    private val treeLock = Any()
+    @Volatile private var treeCache: JSONObject? = null
+    @Volatile private var treeCacheTs = 0L
+    private val TREE_TTL_MS = 400L
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         SettingsRepository.init(applicationContext)
@@ -57,7 +63,13 @@ class MabAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         ensureBridgeServiceRunning()
-        if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        if (event == null) return
+        // v2.4: invalidate tree cache on content changes so reads stay fresh
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            invalidateTree()
+            return
+        }
+        if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = try {
             getFocusedWindow()?.root?.packageName?.toString()
                 ?: event.packageName?.toString()
@@ -243,14 +255,16 @@ class MabAccessibilityService : AccessibilityService() {
             },
             null
         )
-        return latch.await(9, TimeUnit.SECONDS) && ok.get()
+        val done = latch.await(9, TimeUnit.SECONDS) && ok.get()
+        if (done) invalidateTree()
+        return done
     }
 
-    fun globalBack(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
-    fun globalHome(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
-    fun globalRecents(): Boolean = performGlobalAction(GLOBAL_ACTION_RECENTS)
-    fun globalNotifications(): Boolean = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
-    fun globalQuickSettings(): Boolean = performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+    fun globalBack(): Boolean { val ok = performGlobalAction(GLOBAL_ACTION_BACK); invalidateTree(); return ok }
+    fun globalHome(): Boolean { val ok = performGlobalAction(GLOBAL_ACTION_HOME); invalidateTree(); return ok }
+    fun globalRecents(): Boolean { val ok = performGlobalAction(GLOBAL_ACTION_RECENTS); invalidateTree(); return ok }
+    fun globalNotifications(): Boolean { val ok = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS); invalidateTree(); return ok }
+    fun globalQuickSettings(): Boolean { val ok = performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS); invalidateTree(); return ok }
     fun globalLock(): Boolean =
         if (Build.VERSION.SDK_INT >= 28) performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN) else false
 
@@ -267,7 +281,9 @@ class MabAccessibilityService : AccessibilityService() {
                 newText
             )
         }
-        return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        if (ok) invalidateTree()
+        return ok
     }
 
     fun getLastPackage(): String? = lastPackage
@@ -283,6 +299,14 @@ class MabAccessibilityService : AccessibilityService() {
     }
 
     fun snapshot(maxNodes: Int): JSONObject {
+        // v2.4 speed: cached tree (TTL) + visible-only traversal
+        val max = maxNodes.coerceIn(10, 500)
+        val cached = treeCache
+        if (cached != null && System.currentTimeMillis() - treeCacheTs < TREE_TTL_MS
+            && cached.optInt("maxNodes", 0) == max
+        ) {
+            return cached
+        }
         val root = appRoot()
         val obj = JSONObject().apply {
             put("width", displayWidth())
@@ -290,36 +314,50 @@ class MabAccessibilityService : AccessibilityService() {
             put("foreground", lastPackage ?: root?.packageName?.toString() ?: "")
         }
         val arr = JSONArray()
-        if (root != null) dfs(root, arr, maxNodes.coerceIn(10, 500), 0)
+        if (root != null) dfsFast(root, arr, max, 0)
         obj.put("nodes", arr)
-        obj.put("truncated", arr.length() >= maxNodes)
+        obj.put("truncated", arr.length() >= max)
+        obj.put("maxNodes", max)
+        synchronized(treeLock) {
+            treeCache = obj
+            treeCacheTs = System.currentTimeMillis()
+        }
         return obj
     }
 
-    private fun dfs(node: AccessibilityNodeInfo, arr: JSONArray, max: Int, depth: Int) {
+    /** Invalidate the tree cache — call after any action or on UI change events. */
+    fun invalidateTree() {
+        synchronized(treeLock) {
+            treeCache = null
+            treeCacheTs = 0
+        }
+    }
+
+    private fun dfsFast(node: AccessibilityNodeInfo, arr: JSONArray, max: Int, depth: Int) {
         if (arr.length() >= max || depth > 40) return
+        // Skip invisible subtrees — the biggest traversal win on busy screens
+        if (!node.isVisibleToUser) return
         val rect = Rect()
         node.getBoundsInScreen(rect)
         if (!rect.isEmpty) {
-            val o = JSONObject().apply {
-                put("bounds", "[${rect.left},${rect.top}][${rect.right},${rect.bottom}]")
-                node.text?.let {
-                    put("text", if (node.isPassword) "•••" else it.toString().take(120))
-                }
-                node.contentDescription?.let { put("desc", it.toString().take(120)) }
-                node.viewIdResourceName?.let { put("id", it.substringAfter('/')) }
-                node.className?.let { put("class", it.toString().substringAfterLast('.')) }
-                if (node.isClickable) put("clickable", true)
-                if (node.isEditable) put("editable", true)
-                if (node.isFocused) put("focused", true)
-                if (node.isScrollable) put("scrollable", true)
-                if (node.isSelected) put("selected", true)
-                if (node.isPassword) put("password", true)
+            val o = JSONObject()
+            o.put("bounds", "[${rect.left},${rect.top}][${rect.right},${rect.bottom}]")
+            node.text?.let {
+                o.put("text", if (node.isPassword) "•••" else it.toString().take(120))
             }
+            node.contentDescription?.let { o.put("desc", it.toString().take(120)) }
+            node.viewIdResourceName?.let { o.put("id", it.substringAfter('/')) }
+            node.className?.let { o.put("class", it.toString().substringAfterLast('.')) }
+            if (node.isClickable) o.put("clickable", true)
+            if (node.isEditable) o.put("editable", true)
+            if (node.isFocused) o.put("focused", true)
+            if (node.isScrollable) o.put("scrollable", true)
+            if (node.isSelected) o.put("selected", true)
+            if (node.isPassword) o.put("password", true)
             arr.put(o)
         }
         for (i in 0 until node.childCount) {
-            node.getChild(i)?.let { dfs(it, arr, max, depth + 1) }
+            node.getChild(i)?.let { dfsFast(it, arr, max, depth + 1) }
         }
     }
 
@@ -506,6 +544,7 @@ class MabAccessibilityService : AccessibilityService() {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, newText)
         }
         val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        if (ok) invalidateTree()
         val rect = Rect()
         node.getBoundsInScreen(rect)
         return JSONObject()
@@ -521,7 +560,9 @@ class MabAccessibilityService : AccessibilityService() {
             if (m != null)
                 return JSONObject().put("found", true).put("scrolls", i).put("match", m)
             scrollGesture(direction)
-            try { Thread.sleep(350) } catch (_: Exception) {}
+            // v2.4: bounded settle wait (was 350ms) — event-driven invalidation
+            // already cleared the cache, so wait less on animated screens
+            try { Thread.sleep(200) } catch (_: Exception) {}
         }
         return JSONObject().put("found", false).put("scrolls", maxScrolls)
     }
