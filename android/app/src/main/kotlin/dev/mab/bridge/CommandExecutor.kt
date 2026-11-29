@@ -106,8 +106,8 @@ object CommandExecutor {
         if (op == "screenshot") {
             val maxW = args.optInt("maxWidth", 720)
             val qual = args.optInt("quality", 55)
-            val via: String
-            val result: JSONObject
+            var via: String
+            var result: JSONObject
             ScreenCapture.grab(maxW, qual)?.let {
                 result = it; via = "mediaProjection"
             } ?: run {
