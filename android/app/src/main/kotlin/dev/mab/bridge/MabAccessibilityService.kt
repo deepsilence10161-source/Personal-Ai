@@ -362,9 +362,44 @@ class MabAccessibilityService : AccessibilityService() {
     }
 
     fun find(text: String?, desc: String?, id: String?, maxResults: Int): JSONObject {
+        // v2.4 speed: match from cached snapshot first (zero tree walk); fall back to fresh walk.
+        val max = maxResults.coerceIn(1, 50)
+        val cached = freshTreeCache()
+        if (cached != null) {
+            val nodes = cached.optJSONArray("nodes")
+            if (nodes != null) {
+                val arr = JSONArray()
+                for (i in 0 until nodes.length() && arr.length() < max) {
+                    val n = nodes.optJSONObject(i) ?: continue
+                    val hit =
+                        (text != null && n.optString("text", "").contains(text, true)) ||
+                        (desc != null && n.optString("desc", "").contains(desc, true)) ||
+                        (id != null && n.optString("id", "").contains(id, true))
+                    if (hit) {
+                        val o = JSONObject()
+                        o.put("bounds", n.optString("bounds", ""))
+                        n.optString("text", "").takeIf { it.isNotEmpty() }?.let { o.put("text", it) }
+                        n.optString("desc", "").takeIf { it.isNotEmpty() }?.let { o.put("desc", it) }
+                        n.optString("id", "").takeIf { it.isNotEmpty() }?.let { o.put("id", it) }
+                        n.optString("class", "").takeIf { it.isNotEmpty() }?.let { o.put("class", it) }
+                        o.put("ref", elementRef(
+                            n.optString("text", "").ifEmpty { null },
+                            n.optString("desc", "").ifEmpty { null },
+                            n.optString("id", "").ifEmpty { null },
+                            n.optString("class", "").ifEmpty { null }
+                        ))
+                        o.put("clickable", n.optBoolean("clickable", false))
+                        o.put("editable", n.optBoolean("editable", false))
+                        o.put("focused", n.optBoolean("focused", false))
+                        arr.put(o)
+                    }
+                }
+                if (arr.length() > 0) return JSONObject().put("count", arr.length()).put("matches", arr)
+            }
+        }
         val root = appRoot()
         val arr = JSONArray()
-        if (root != null) dfsFind(root, arr, text, desc, id, maxResults, 0)
+        if (root != null) dfsFind(root, arr, text, desc, id, max, 0)
         return JSONObject().put("count", arr.length()).put("matches", arr)
     }
 
@@ -549,6 +584,24 @@ class MabAccessibilityService : AccessibilityService() {
     }
 
     fun elementInfo(text: String?, desc: String?, id: String?, className: String?, exact: Boolean): JSONObject? {
+        // v2.4 speed: try the cached snapshot FIRST — match from JSON, zero Binder tree walk.
+        // Falls back to a fresh walk only when the cache is stale/missing/no-match.
+        val cached = freshTreeCache()
+        if (cached != null) {
+            val nodes = cached.optJSONArray("nodes")
+            if (nodes != null) {
+                for (i in 0 until nodes.length()) {
+                    val n = nodes.optJSONObject(i) ?: continue
+                    val hit =
+                        (text != null && n.optString("text", "").contains(text, true)) ||
+                        (desc != null && n.optString("desc", "").contains(desc, true)) ||
+                        (id != null && n.optString("id", "").contains(id, true)) ||
+                        (className != null && n.optString("class", "").contains(className, true))
+                    if (hit) return oFromCachedNode(n)
+                }
+            }
+        }
+        // Fallback: fresh a11y walk (cache was stale or no match in it)
         val node = findNode(text, desc, id, className, exact) ?: return null
         val rect = Rect()
         node.getBoundsInScreen(rect)
@@ -563,6 +616,32 @@ class MabAccessibilityService : AccessibilityService() {
         o.put("clickable", node.isClickable)
         o.put("editable", node.isEditable)
         return o
+    }
+
+    /** Build an element-info JSONObject from a cached snapshot node (no tree walk). */
+    private fun oFromCachedNode(n: JSONObject): JSONObject {
+        val bounds = n.optString("bounds", "")
+        val nums = bounds.filter { it.isDigit() || it == '-' }.map { it.toString().toIntOrNull() ?: 0 }
+        val x = if (nums.size >= 4) (nums[0] + nums[2]) / 2 else 0
+        val y = if (nums.size >= 4) (nums[1] + nums[3]) / 2 else 0
+        val o = JSONObject()
+        o.put("x", x).put("y", y).put("bounds", bounds)
+        n.optString("text", "").takeIf { it.isNotEmpty() }?.let { o.put("text", it) }
+        n.optString("desc", "").takeIf { it.isNotEmpty() }?.let { o.put("desc", it) }
+        n.optString("id", "").takeIf { it.isNotEmpty() }?.let { o.put("id", it) }
+        n.optString("class", "").takeIf { it.isNotEmpty() }?.let { o.put("class", it) }
+        o.put("clickable", n.optBoolean("clickable", false))
+        o.put("editable", n.optBoolean("editable", false))
+        return o
+    }
+
+    /** The cached snapshot if it is still within TTL (else null). */
+    private fun freshTreeCache(): JSONObject? {
+        synchronized(treeLock) {
+            val c = treeCache ?: return null
+            if (System.currentTimeMillis() - treeCacheTs >= TREE_TTL_MS) return null
+            return c
+        }
     }
 
     fun tapElement(text: String?, desc: String?, id: String?, className: String?, exact: Boolean): JSONObject {
