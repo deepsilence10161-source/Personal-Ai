@@ -369,8 +369,9 @@ class MabAccessibilityService : AccessibilityService() {
             val nodes = cached.optJSONArray("nodes")
             if (nodes != null) {
                 val arr = JSONArray()
-                for (i in 0 until nodes.length() && arr.length() < max) {
-                    val n = nodes.optJSONObject(i) ?: continue
+                var i = 0
+                while (i < nodes.length() && arr.length() < max) {
+                    val n = nodes.optJSONObject(i) ?: run { i++; continue }
                     val hit =
                         (text != null && n.optString("text", "").contains(text, true)) ||
                         (desc != null && n.optString("desc", "").contains(desc, true)) ||
@@ -393,6 +394,7 @@ class MabAccessibilityService : AccessibilityService() {
                         o.put("focused", n.optBoolean("focused", false))
                         arr.put(o)
                     }
+                    i++
                 }
                 if (arr.length() > 0) return JSONObject().put("count", arr.length()).put("matches", arr)
             }
