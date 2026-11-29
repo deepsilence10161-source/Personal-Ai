@@ -155,6 +155,7 @@ class MabAccessibilityService : AccessibilityService() {
 
     fun globalBack(): Boolean = performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
     fun globalHome(): Boolean = performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+    fun globalLock(): Boolean = performGlobalAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)
 
     /**
      * FIX (v1.1.2): previously the op always appended newText to the existing

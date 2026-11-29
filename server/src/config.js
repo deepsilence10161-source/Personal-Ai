@@ -79,4 +79,6 @@ export const ALLOWED_OPS = [
   // v1.2 advanced ops
   'double-tap', 'drag', 'find', 'scroll-to-text', 'wait-for-text',
   'app-info', 'force-stop', 'install-apk',
+  // v1.4 native device-control ops — बिना Termux/root (AudioManager, a11y, Settings, MediaStore)
+  'volume', 'lock', 'brightness',
 ];

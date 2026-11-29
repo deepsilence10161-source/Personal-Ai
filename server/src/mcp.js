@@ -121,6 +121,16 @@ function createMcpServer(key) {
   act('mab_install_apk', 'APK इंस्टॉल', 'APK इंस्टॉल करें (L3 — पुष्टि आवश्यक)। url (download) या path। PackageInstaller session API; root की आवश्यकता नहीं। परिणाम async: status pending, kemudian InstallReceiver से installed/failed।',
     { url: z.string().max(800).optional(), path: z.string().max(400).optional() }, 'install-apk');
 
+  // ---- v1.4 native device-control ops (बिना Termux/root) ----
+  act('mab_volume', 'आवाज़ नियंत्रण', 'ऑडियो वॉल्यूम पढ़ें/बदलें (get|set|up|down) — stream: music|ring|alarm|call|system|notification। set के लिए level 0–100। बिना root।',
+    { action: z.enum(['get', 'set', 'up', 'down']).optional(), stream: z.enum(['music', 'ring', 'alarm', 'call', 'system', 'notification']).optional(), level: z.number().int().min(0).max(100).optional(), showUi: z.boolean().optional() }, 'volume');
+
+  act('mab_lock', 'स्क्रीन लॉक', 'फोन स्क्रीन तुरंत लॉक करें (accessibility GLOBAL_ACTION_LOCK_SCREEN)। बिना root।',
+    {}, 'lock');
+
+  act('mab_brightness', 'स्क्रीन चमक', 'सिस्टम स्क्रीन-ब्राइटनेस पढ़ें (get) और, अगर WRITE_SETTINGS अनुमति हो, बदलें (set, level 0–100)। अनुमति न होने पर canWrite:false लौटाता है — बिना error।',
+    { action: z.enum(['get', 'set']).optional(), level: z.number().int().min(0).max(100).optional() }, 'brightness');
+
   // ---- एडवांस ----
   T('mab_find_tap', {
     title: 'देखकर टैप',

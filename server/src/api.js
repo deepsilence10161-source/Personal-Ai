@@ -192,6 +192,32 @@ api.post('/v1/install-apk', route(async (req) => {
   return handleAction('install-apk', b, ctx(req));
 }));
 
+// v1.4 native device-control ops — बिना Termux/root
+api.post('/v1/volume', route(async (req) => {
+  const b = parseBody(z.object({
+    action: z.enum(['get', 'set', 'up', 'down']).optional(),
+    stream: z.enum(['music', 'ring', 'alarm', 'call', 'system', 'notification']).optional(),
+    level: z.number().int().min(0).max(100).optional(),
+    showUi: z.boolean().optional(),
+  }), req.body);
+  return handleAction('volume', b, ctx(req));
+}));
+api.post('/v1/lock', route(async (req) => handleAction('lock', {}, ctx(req))));
+api.post('/v1/brightness', route(async (req) => {
+  const b = parseBody(z.object({
+    action: z.enum(['get', 'set']).optional(),
+    level: z.number().int().min(0).max(100).optional(),
+  }), req.body);
+  return handleAction('brightness', b, ctx(req));
+}));
+api.post('/v1/files-list', route(async (req) => {
+  const b = parseBody(z.object({
+    kind: z.enum(['images', 'video', 'audio', 'docs']).optional(),
+    limit: z.number().int().min(1).max(200).optional(),
+  }), req.body);
+  return handleAction('files-list', b, ctx(req));
+}));
+
 // stop: चल रहे कार्य को रोको; { panic: true } से आपातकालीन पूर्ण रोक (ऐप में Resume से खुलेगी)
 api.post('/v1/stop', route(async (req) => {
   const b = parseBody(z.object({ panic: z.boolean().optional() }), req.body);

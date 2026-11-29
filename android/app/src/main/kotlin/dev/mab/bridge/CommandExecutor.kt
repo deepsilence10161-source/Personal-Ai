@@ -7,7 +7,11 @@ import android.content.Intent
 import android.content.IntentSender
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.os.BatteryManager
+import android.os.Bundle
+import android.provider.MediaStore
+import android.provider.Settings
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -50,7 +54,7 @@ object CommandExecutor {
             "battery" -> battery(a)
             "clipboard-read" -> clipboardRead(a)
             "clipboard-write" -> clipboardWrite(a, args)
-            "files-list" -> filesList(args)
+            "files-list" -> filesList(a, args)
             "notifications" -> notifications(args)
             "open-app" -> openApp(a, args.optString("app"))
             "screenshot" -> ScreenCapture.grab(
@@ -112,6 +116,10 @@ object CommandExecutor {
             "app-info" -> appInfo(a, args.optString("app"))
             "force-stop" -> forceStop(a, args.optString("app"))
             "install-apk" -> installApk(a, args)
+            // v1.4 native device-control ops (बिना Termux/root)
+            "volume" -> volume(a, args)
+            "lock" -> JSONObject().put("done", a.globalLock())
+            "brightness" -> brightness(a, args)
             "type" -> {
                 val text = args.optString("text")
                 if (text.isEmpty() || text.length > 500)
@@ -291,14 +299,120 @@ object CommandExecutor {
         return listener.snapshot(args.optInt("limit", 20))
     }
 
+    // v1.4 — docs (pdf/doc/xls/txt/...) के लिए MediaStore selection
+    private val DOC_MIME_SELECTION = "${MediaStore.Files.FileColumns.MIME_TYPE} IN (?,?,?,?,?,?)"
+    private val DOC_MIME_ARGS = arrayOf(
+        "application/pdf",
+        "application/msword",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/vnd.ms-excel",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "text/plain",
+    )
+
     /**
-     * Files-list was not fully recoverable from the decompiled APK. Returns a
-     * safe empty listing so the op does not crash the bridge.
+     * v1.4 — असली files-list: MediaStore से images/video/audio/docs पढ़ें (read-only, बिना Termux)।
+     * QUERY_ARG_LIMIT (Bundle query, API 26+) से कैप किया गया — कम RAM, तेज़।
      */
-    private fun filesList(args: JSONObject): JSONObject =
-        JSONObject()
-            .put("path", args.optString("path", ""))
-            .put("files", JSONArray())
-            .put("count", 0)
-            .put("note", "files-list: decompile-limited stub in v1.1.2")
+    private fun filesList(ctx: Context, args: JSONObject): JSONObject {
+        val kind = (args.optString("kind").ifEmpty { "images" })
+            .takeIf { it in setOf("images", "video", "audio", "docs") } ?: "images"
+        val limit = args.optInt("limit", 30).coerceIn(1, 200)
+        val arr = JSONArray()
+        return try {
+            val (uri, sel, selArgs) = when (kind) {
+                "video" -> Triple(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, null, null)
+                "audio" -> Triple(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, null, null)
+                "docs" -> Triple(MediaStore.Files.getContentUri("external"), DOC_MIME_SELECTION, DOC_MIME_ARGS)
+                else -> Triple(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, null, null)
+            }
+            val cols = arrayOf(
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.SIZE,
+                MediaStore.MediaColumns.DATE_MODIFIED,
+                MediaStore.MediaColumns.DATA,
+            )
+            val bundle = Bundle().apply {
+                putString(android.content.ContentResolver.QUERY_ARG_SQL_SORT_ORDER, "${MediaStore.MediaColumns.DATE_MODIFIED} DESC")
+                putInt(android.content.ContentResolver.QUERY_ARG_LIMIT, limit)
+            }
+            ctx.contentResolver.query(uri, cols, sel, selArgs, bundle)?.use { c ->
+                val iName = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                val iSize = c.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+                val iMod = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
+                val iData = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATA)
+                while (c.moveToNext() && arr.length() < limit) {
+                    arr.put(JSONObject().apply {
+                        put("name", c.getString(iName) ?: "")
+                        put("size", if (c.isNull(iSize)) 0L else c.getLong(iSize))
+                        put("modifiedSec", if (c.isNull(iMod)) 0L else c.getLong(iMod))
+                        put("path", if (c.isNull(iData)) "" else c.getString(iData))
+                    })
+                }
+            }
+            JSONObject().put("kind", kind).put("count", arr.length()).put("files", arr).put("note", "")
+        } catch (e: Exception) {
+            JSONObject().put("kind", kind).put("count", arr.length()).put("files", arr)
+                .put("note", "files-list: कुछ मीडिया नहीं पढ़ा जा सका (अनुमति/Android-संस्करण): ${e.message?.take(160)}")
+        }
+    }
+
+    /**
+     * v1.4 — ऑडियो वॉल्यूम पढ़ें/बदलें (AudioManager; बिना root)।
+     * action: get|set|up|down; stream: music|ring|alarm|call|system|notification; level 0–100 (set के लिए)।
+     */
+    private fun volume(ctx: Context, args: JSONObject): JSONObject {
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val streamMap = mapOf(
+            "music" to AudioManager.STREAM_MUSIC,
+            "ring" to AudioManager.STREAM_RING,
+            "alarm" to AudioManager.STREAM_ALARM,
+            "call" to AudioManager.STREAM_VOICE_CALL,
+            "system" to AudioManager.STREAM_SYSTEM,
+            "notification" to AudioManager.STREAM_NOTIFICATION,
+        )
+        val key = (args.optString("stream").ifEmpty { "music" }).takeIf { it in streamMap } ?: "music"
+        val s = streamMap[key]!!
+        val action = (args.optString("action").ifEmpty { "get" }).takeIf { it in setOf("get", "set", "up", "down") } ?: "get"
+        val max = am.getStreamMaxVolume(s)
+        val res = JSONObject().put("stream", key).put("max", max)
+        val flags = if (args.optBoolean("showUi", false)) AudioManager.FLAG_SHOW_UI else 0
+        when (action) {
+            "set" -> {
+                val lvl = args.optInt("level", -1)
+                if (lvl < 0 || lvl > 100) throw OpException("VALIDATION", "volume: level 0–100 चाहिए")
+                am.setStreamVolume(s, (lvl * max) / 100, flags)
+            }
+            "up" -> am.adjustStreamVolume(s, AudioManager.ADJUST_RAISE, flags)
+            "down" -> am.adjustStreamVolume(s, AudioManager.ADJUST_LOWER, flags)
+        }
+        val cur = am.getStreamVolume(s)
+        res.put("current", cur).put("percent", if (max > 0) (cur * 100 / max) else 0)
+        return res
+    }
+
+    /**
+     * v1.4 — सिस्टम स्क्रीन-ब्राइटनेस पढ़ें (get) और, अगर WRITE_SETTINGS अनुमति हो, बदलें (set)।
+     * बिना अनुमति के error नहीं देता — सिर्फ canWrite:false। बिना root।
+     */
+    private fun brightness(ctx: Context, args: JSONObject): JSONObject {
+        val cr = ctx.contentResolver
+        val canWrite = Settings.System.canWrite(ctx)
+        val cur = try { Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS) } catch (_: Exception) { -1 }
+        val mode = try { Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE) } catch (_: Exception) { -1 }
+        val res = JSONObject().put("current", cur).put("mode", mode).put("canWrite", canWrite)
+        if (args.optString("action", "get") == "set") {
+            if (!canWrite) {
+                res.put("set", false).put("reason", "WRITE_SETTINGS अनुमति नहीं — ऐप को Settings.ACTION_MANAGE_WRITE_SETTINGS से दें")
+                return res
+            }
+            val lvl = args.optInt("level", -1)
+            if (lvl < 0 || lvl > 100) throw OpException("VALIDATION", "brightness: level 0–100 चाहिए")
+            val b = (lvl * 255) / 100
+            Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, b)
+            res.put("set", true).put("setLevel", b)
+        }
+        return res
+    }
 }
