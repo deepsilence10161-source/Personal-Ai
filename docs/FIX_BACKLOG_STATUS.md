@@ -8,7 +8,7 @@
 ```
 GitHub (durable source + CI)
 ├── server/     — Node.js bridge server v2.1.1 (port 8917)
-├── android/    — MAB Bridge Android app v1.1.2 (Kotlin, Gradle)
+├── android/    — MAB Bridge Android app v1.4.0 (Kotlin, Gradle; AGP 8.5.2, Kotlin 1.9.24)
 ├── docs/       — documents (ye file + others)
 ├── releases/   — mab-bridge-debug.apk (latest, stable download)
 └── .github/workflows/build-apk.yml — CI builds APK on every push
@@ -40,13 +40,20 @@ Device actions (Bearer key): `GET /v1/status`, `GET /v1/screen`, `POST /v1/scree
 
 MCP tools: `mab_status`, `mab_screen`, `mab_screenshot`, `mab_tap`, `mab_swipe`, `mab_long_press`, `mab_type`, `mab_scroll`, `mab_open_app`, `mab_back`, `mab_home`, `mab_battery`, `mab_find_tap`, `mab_wait_foreground`, `mab_multi_action`, `mab_stop`, `mab_confirm`, + phone-sandbox (`mab_shell`, `mab_fs`, `mab_proc`, `mab_net`, `mab_sandbox_list`, `mab_sandbox_confirm`).
 
-## Android app v1.1.2
-- Recovered from installed v1.1.1 APK (jadx decompile) → clean Kotlin rebuild.
-- versionCode 10, versionName 1.1.2.
-- Ops: tap, swipe, long-press, type (replace/append), scroll, back, home, screenshot, screen, battery, apps-list, clipboard-read/write, notifications, open-app, files-list (stub).
+## Android app v1.4.0
+- Clean Kotlin rebuild, fixed SHA-256 keystore (debug+release एक signature → OTA updates बिना uninstall).
+- versionCode 13, versionName 1.4.0.
+- Ops (native, APK-side, बिना Termux): tap, swipe, long-press, type (replace/append), scroll, back, home, screenshot, screen, battery, apps-list, clipboard-read/write, notifications, open-app, files-list (**v1.4.0: असली MediaStore listing**), double-tap, drag, find, scroll-to-text, wait-for-text, app-info, force-stop, install-apk, **volume (v1.4.0)**, **lock (v1.4.0)**, **brightness (v1.4.0)**.
 - Connection-guard + exponential reconnect backoff (flap fix).
 - **Latest APK download:** `https://github.com/deepsilence10161-source/Personal-Ai/raw/main/releases/mab-bridge-debug.apk`
-- Debug-signed → uninstall old v1.1.1 before install (signature mismatch).
+- Fixed keystore → same signature पहले install के बाद सभी updates `install-apk` op से autonomous.
+
+## v1.4.0 — 2026-11-29 (Native Device Ops Pack)
+- **New native ops (Goal A: Termux-हटाओ):** `volume` (AudioManager get/set/up/down, stream music/ring/alarm/call/system/notification), `lock` (accessibility GLOBAL_ACTION_LOCK_SCREEN), `brightness` (Settings.System get + conditional set w/ WRITE_SETTINGS; graceful canWrite:false).
+- **files-list stub → असली:** MediaStore (images/video/audio/docs) via 4-arg Bundle query + `QUERY_ARG_LIMIT` (low RAM, capped).
+- Server: `ALLOWED_OPS` + `OP_LEVELS` (L2) + REST (`/v1/volume`,`/v1/lock`,`/v1/brightness`,`/v1/files-list`) + MCP (`mab_volume`,`mab_lock`,`mab_brightness`).
+- CI: build GREEN (run 46283047798); APK → `releases/mab-bridge-debug.apk`.
+- **Deployment pending:** phone deploy + server restart + live MCP test tunnel डाउन होने के कारण रुका (user को phone पर cloudflared restart करना होगा)।
 
 ## Build & Deploy
 - **APK:** push to `main` → `.github/workflows/build-apk.yml` builds debug+release, uploads artifacts. Commit APK to `releases/` for stable link.
