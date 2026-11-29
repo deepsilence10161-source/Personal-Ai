@@ -3,24 +3,18 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// Fixed SHA-256 signing keystore — debug + release dono ek signature se sign.
+// Isliye sab APK updates ka signature match karta hai, bina uninstall ke.
+val mabKeystore = rootProject.file("android/keystore/mab-release.p12")
+val mabStorePass = "mab_store_pass_2026"
+val mabKeyAlias = "mab"
+
 android {
     namespace = "dev.mab.bridge"
     compileSdk = 34
 
-    // Fixed SHA-256 signing keystore — debug + release dono ek signature se sign.
-    // Isliye sab APK updates ka signature match karta hai, bina uninstall ke.
-    val mabKeystore = file("../keystore/mab-release.p12")
-    val mabStorePass = "mab_store_pass_2026"
-    val mabKeyAlias = "mab"
-
     signingConfigs {
         create("mabFixed") {
-            storeFile(mabKeystore)
-            storePassword(mabStorePass)
-            keyAlias(mabKeyAlias)
-            keyPassword(mabStorePass)
-        }
-        getByName("debug") {
             storeFile(mabKeystore)
             storePassword(mabStorePass)
             keyAlias(mabKeyAlias)
