@@ -803,6 +803,7 @@ const MCP_TOOLS = [
   { name: "mab_screen_fingerprint", description: "UI fingerprint (hash) \u0932\u0947\u0902 \u2014 cheap change-detection token. Poll \u0915\u0930\u0947\u0902 \u0111\u1EC3 \u091C\u093E\u0928\u0947\u0902 \u0915\u093F \u0938\u094D\u0915\u094D\u0930\u0940\u0928 \u092C\u0926\u0932\u093E \u092F\u093E \u0928\u0939\u0940\u0902 (full screen read \u0938\u0947 \u0938\u094C \u0917\u0941\u0928\u093E \u0915\u092E cost)\u0964", inputSchema: { type: "object", properties: {} } },
   { name: "mab_screen_diff", description: "\u0938\u094D\u0915\u094D\u0930\u0940\u0928-\u0921\u093F\u092B\u093C\u094D\u092B\u093C \u2014 \u092A\u093F\u091B\u0932\u0947 \u0938\u094D\u0915\u094D\u0930\u0940\u0928 \u0938\u0947 compare \u0915\u0930\u0947\u0902 \u0914\u0930 \u0915\u0947\u0935\u0932 changed/added/removed elements return \u0915\u0930\u0947\u0902 (full re-read \u0915\u0947 \u092C\u091C\u093E\u092F diff-based observation)\u0964", inputSchema: { type: "object", properties: {} } },
   { name: "mab_screenshot", description: "\u0935\u0930\u094D\u0924\u092E\u093E\u0928 \u0938\u094D\u0915\u094D\u0930\u0940\u0928 \u0915\u093E JPEG \u0938\u094D\u0915\u094D\u0930\u0940\u0928\u0936\u0949\u091F \u0932\u0947\u0902 (\u092C\u093F\u0928\u093E \u092A\u0949\u092A\u0905\u092A Accessibility \u092F\u093E MediaProjection \u0926\u094D\u0935\u093E\u0930\u093E)\u0964", inputSchema: { type: "object", properties: { maxWidth: { type: "number" }, quality: { type: "number" } } } },
+  { name: "mab_ocr", description: "\u0938\u094D\u0915\u094D\u0930\u0940\u0928 \u0938\u0947 \u091F\u0947\u0915\u094D\u0938\u094D\u091F \u0928\u093F\u0915\u093E\u0932\u0947\u0902 (on-device OCR, ML Kit) \u2014 non-accessibility/canvas apps \u0915\u0947 \u0932\u093F\u090F vision fallback\u0964", inputSchema: { type: "object", properties: { maxWidth: { type: "number" } } } },
   { name: "mab_tap", description: "\u0938\u094D\u0915\u094D\u0930\u0940\u0928 \u092A\u0930 (x,y) \u092A\u0930 \u091F\u0948\u092A \u0915\u0930\u0947\u0902\u0964", inputSchema: { type: "object", required: ["x", "y"], properties: { x: { type: "number" }, y: { type: "number" } } } },
   { name: "mab_tap_ref", description: "element \u0915\u094B find se lewa hua stable ref \u092A\u0930 \u091F\u0948\u092A \u0915\u0930\u0947\u0902 \u2014 UI \u092C\u0926\u0932\u0928\u0947 \u092A\u0930 \u092D\u0940 accurate re-resolve (coordinates stale \u0939\u094B\u0928\u0947 \u0938\u0947 \u092C\u091A\u093E\u0924\u093E \u0939\u0948)\u0964", inputSchema: { type: "object", required: ["ref"], properties: { ref: { type: "string" } } } },
   { name: "mab_double_tap", description: "\u0938\u094D\u0915\u094D\u0930\u0940\u0928 \u092A\u0930 (x,y) \u092A\u0930 \u0921\u092C\u0932-\u091F\u0948\u092A \u0915\u0930\u0947\u0902\u0964", inputSchema: { type: "object", required: ["x", "y"], properties: { x: { type: "number" }, y: { type: "number" } } } },
@@ -875,6 +876,7 @@ const MCP_TOOLS = [
 ];
 const TOOL_TO_OP = {
   mab_screen: "screen",
+  mab_ocr: "ocr",
   mab_screen_fingerprint: "screen-fingerprint",
   mab_screen_diff: "screen-diff",
   mab_tap: "tap",

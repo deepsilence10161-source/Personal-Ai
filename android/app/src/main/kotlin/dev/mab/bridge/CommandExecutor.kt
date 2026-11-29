@@ -9,6 +9,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -28,6 +30,10 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipFile
 import okhttp3.OkHttpClient
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.TextRecognizer
+import com.google.mlkit.vision.text.InputImage
+import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -333,6 +339,9 @@ object CommandExecutor {
             NodeBridgeService.getInstance()?.pushScreenshotToCloud(result)
             return result.put("via", via).put("cached", true)
         }
+        if (op == "ocr") {
+            return ocr(args.optInt("maxWidth", 720))
+        }
 
         // शेष सभी UI/स्पर्श क्रियाएँ Accessibility से चलती हैं
         val a = a11y()
@@ -575,6 +584,47 @@ object CommandExecutor {
             JSONObject().put("uninstalled", false).put("app", pkg)
                 .put("error", "root unavailable — pm uninstall को root/DELETE_PACKAGES आवश्यक है")
         }
+    }
+
+    /** v2.5: on-device OCR (vision fallback for apps without accessibility / canvas content).
+     *  Captures a screenshot and runs ML Kit text recognition (Latin + Devanagari). */
+    private fun ocr(maxWidth: Int): JSONObject {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var out = JSONObject().put("ok", false)
+        val t = Thread {
+            try {
+                val shot = ScreenCapture.latestJson() ?: ScreenCapture.grab(maxWidth, 60)
+                val b64 = shot?.optString("base64", "") ?: ""
+                if (b64.isEmpty()) {
+                    out = JSONObject().put("ok", false).put("error", "screenshot unavailable")
+                    return@Thread
+                }
+                val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: run {
+                    out = JSONObject().put("ok", false).put("error", "bitmap decode failed")
+                    return@Thread
+                }
+                val recognizer: TextRecognizer = TextRecognition.getClient(
+                    DevanagariTextRecognizerOptions.Builder().build()
+                )
+                val image = InputImage.fromBitmap(bmp, 0)
+                recognizer.process(image)
+                    .addOnSuccessListener { visionText ->
+                        out = JSONObject().put("ok", true).put("text", visionText.text.take(4000))
+                    }
+                    .addOnFailureListener { e ->
+                        out = JSONObject().put("ok", false).put("error", e.message ?: "ocr failed")
+                    }
+                    .addOnCompleteListener { recognizer.close(); latch.countDown() }
+            } catch (e: Exception) {
+                out = JSONObject().put("ok", false).put("error", e.message ?: "ocr exception")
+                latch.countDown()
+            }
+        }
+        t.isDaemon = true
+        t.start()
+        latch.await(15, java.util.concurrent.TimeUnit.SECONDS)
+        return out
     }
 
     /**
