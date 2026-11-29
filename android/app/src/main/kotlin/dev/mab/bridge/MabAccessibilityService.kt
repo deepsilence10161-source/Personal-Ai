@@ -383,4 +383,102 @@ class MabAccessibilityService : AccessibilityService() {
         }
         return JSONObject().put("found", false)
     }
+
+    // ---- Element-targeted actions (accuracy: act on elements, not just coordinates) ----
+    private fun findNode(
+        text: String?, desc: String?, id: String?, className: String?, exact: Boolean,
+    ): AccessibilityNodeInfo? {
+        val root = appRoot() ?: return null
+        return dfsNode(root, text, desc, id, className, exact, 0)
+    }
+
+    private fun dfsNode(
+        node: AccessibilityNodeInfo?, text: String?, desc: String?, id: String?,
+        className: String?, exact: Boolean, depth: Int,
+    ): AccessibilityNodeInfo? {
+        if (node == null || depth > 40) return null
+        val nodeText = node.text?.toString()
+        val nodeDesc = node.contentDescription?.toString()
+        val nodeId = node.viewIdResourceName?.substringAfter('/')
+        val nodeClass = node.className?.toString()?.substringAfterLast('.')
+        val matchText = text != null && nodeText != null &&
+            (if (exact) nodeText.equals(text, true) else nodeText.contains(text, true))
+        val matchDesc = desc != null && nodeDesc != null &&
+            (if (exact) nodeDesc.equals(desc, true) else nodeDesc.contains(desc, true))
+        val matchId = id != null && nodeId != null && nodeId.contains(id, true)
+        val matchClass = className != null && nodeClass != null && nodeClass.contains(className, true)
+        if (matchText || matchDesc || matchId || matchClass) {
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            if (!rect.isEmpty) return node
+        }
+        for (i in 0 until node.childCount) {
+            dfsNode(node.getChild(i), text, desc, id, className, exact, depth + 1)?.let { return it }
+        }
+        return null
+    }
+
+    fun elementInfo(text: String?, desc: String?, id: String?, className: String?, exact: Boolean): JSONObject? {
+        val node = findNode(text, desc, id, className, exact) ?: return null
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        val o = JSONObject()
+        o.put("x", (rect.left + rect.right) / 2)
+        o.put("y", (rect.top + rect.bottom) / 2)
+        o.put("bounds", "[${rect.left},${rect.top}][${rect.right},${rect.bottom}]")
+        node.text?.let { o.put("text", if (node.isPassword) "•••" else it.toString().take(120)) }
+        node.contentDescription?.let { o.put("desc", it.toString().take(120)) }
+        node.viewIdResourceName?.let { o.put("id", it.substringAfter('/')) }
+        node.className?.let { o.put("class", it.toString().substringAfterLast('.')) }
+        o.put("clickable", node.isClickable)
+        o.put("editable", node.isEditable)
+        return o
+    }
+
+    fun tapElement(text: String?, desc: String?, id: String?, className: String?, exact: Boolean): JSONObject {
+        val info = elementInfo(text, desc, id, className, exact)
+            ?: throw CommandExecutor.OpException("NOT_FOUND", "element न मिली — text/desc/id/class सेट करें")
+        if (!gestureTap(info.getInt("x"), info.getInt("y")))
+            throw CommandExecutor.OpException("GESTURE_FAIL", "element पर टैप नहीं हो सका")
+        info.put("tapped", true)
+        return info
+    }
+
+    fun longPressElement(text: String?, desc: String?, id: String?, className: String?, exact: Boolean, ms: Long): JSONObject {
+        val info = elementInfo(text, desc, id, className, exact)
+            ?: throw CommandExecutor.OpException("NOT_FOUND", "element न मिली")
+        if (!gestureLongPress(info.getInt("x"), info.getInt("y"), ms))
+            throw CommandExecutor.OpException("GESTURE_FAIL", "element पर लांच ध्यान नहीं हो सका")
+        info.put("longPressed", true)
+        return info
+    }
+
+    fun inputElement(text: String, mode: String, targetText: String?, targetDesc: String?, targetId: String?, targetClass: String?, exact: Boolean): JSONObject {
+        val node = findNode(targetText, targetDesc, targetId, targetClass, exact)
+            ?: throw CommandExecutor.OpException("NOT_FOUND", "input target element न मिली")
+        val existing = node.text?.toString() ?: ""
+        val newText = if (mode == "append") existing + text else text
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, newText)
+        }
+        val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        return JSONObject()
+            .put("typed", ok)
+            .put("text", newText)
+            .put("x", (rect.left + rect.right) / 2)
+            .put("y", (rect.top + rect.bottom) / 2)
+    }
+
+    fun scrollToElement(direction: String, text: String?, desc: String?, id: String?, className: String?, exact: Boolean, maxScrolls: Int): JSONObject {
+        for (i in 0..maxScrolls) {
+            val m = elementInfo(text, desc, id, className, exact)
+            if (m != null)
+                return JSONObject().put("found", true).put("scrolls", i).put("match", m)
+            scrollGesture(direction)
+            try { Thread.sleep(350) } catch (_: Exception) {}
+        }
+        return JSONObject().put("found", false).put("scrolls", maxScrolls)
+    }
 }

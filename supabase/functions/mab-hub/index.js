@@ -38,6 +38,8 @@ const OP_LEVELS = {
   ping: 1,
   "storage-stats": 1,
   "network-status": 1,
+  "find-element": 1,
+  "action-history": 1,
   // L2: Screen/device modifications
   tap: 2,
   "double-tap": 2,
@@ -54,6 +56,12 @@ const OP_LEVELS = {
   toast: 2,
   "bridge-reconnect": 2,
   "notifications-dismiss": 2,
+  "tap-element": 2,
+  "long-press-element": 2,
+  "input-element": 2,
+  "scroll-to-element": 2,
+  "screen-stream": 2,
+  "action-undo": 2,
   // L3: Always require explicit user permission (CONFIRMATION_REQUIRED)
   "install-apk": 3,
   "app-clear-data": 3,
@@ -578,6 +586,55 @@ async function handleMultiAction(args) {
   }
   return { executed: results.length, results };
 }
+async function handleScript(args) {
+  const steps = args.steps;
+  if (!Array.isArray(steps) || steps.length < 1 || steps.length > 20) {
+    throw new HubError(400, "VALIDATION", "script steps \u092E\u0947\u0902 1 \u0938\u0947 20 \u0915\u094D\u0930\u093F\u092F\u0924\u0947\u0902 \u0939\u094B\u0928\u0940 \u091A\u093E\u0939\u093F\u090F");
+  }
+  const results = [];
+  for (let i = 0; i < steps.length; i++) {
+    const st = steps[i];
+    const label = st.label ? String(st.label) : `step${i + 1}`;
+    try {
+      const wait = st.wait;
+      if (wait) {
+        const found = await executeOp("wait-for-text", {
+          text: wait.text ?? void 0,
+          desc: wait.desc ?? void 0,
+          timeoutMs: wait.timeoutMs ?? 8e3
+        });
+        results.push({ step: label, type: "wait", ok: found.found === true });
+        if (found.found !== true && st.onMissing === "stop") break;
+        continue;
+      }
+      const cond = st.if;
+      if (cond) {
+        const f = await executeOp("find", {
+          text: cond.text ?? void 0,
+          desc: cond.desc ?? void 0,
+          maxResults: 1
+        });
+        const found = (f.matches || []).length > 0;
+        if (!found) {
+          results.push({ step: label, type: "condition", ok: false, skipped: true });
+          continue;
+        }
+      }
+      const data = await executeOp(String(st.op), st.args || {});
+      results.push({ step: label, op: st.op, ok: true, data });
+    } catch (e) {
+      const he = e instanceof HubError ? e : new HubError(500, "ERROR", String(e?.message || e));
+      results.push({
+        step: label,
+        op: st.op,
+        ok: false,
+        error: { code: he.code, message: he.message, ...he.data ? { data: he.data } : {} }
+      });
+      if (st.onError !== "continue") break;
+    }
+  }
+  return { executed: results.length, results };
+}
 async function memoryOp(mode, args) {
   if (mode === "write") {
     const type = String(args.type || "note");
@@ -658,6 +715,15 @@ const MCP_TOOLS = [
   { name: "mab_network_status", description: "\u0928\u0947\u091F\u0935\u0930\u094D\u0915 \u0938\u094D\u0925\u093F\u0924\u093F detail (Wi-Fi/5G,\u0E2A\u0E31\u0E0D\u0E0D\u0E32\u0E13, IP,  \u0441\u043A\u043E\u0440\u043E\u0441\u0442\u044C) \u0926\u0947\u0916\u0947\u0902\u0964", inputSchema: { type: "object", properties: {} } },
   { name: "mab_app_clear_data", description: "\u0915\u093F\u0938\u0940 \u0910\u092A \u0915\u093E \u0921\u0947\u091F\u093E/\u0915\u0947\u0936\u64E6\u62ED \u0915\u0930\u0947\u0902 (L3 \u2014 \u0909\u092A\u092F\u094B\u0917\u0915\u0930\u094D\u0924\u093E \u0915\u0940 \u0905\u0928\u0941\u092E\u0924\u093F \u0906\u0935\u0936\u094D\u092F\u0915)\u0964", inputSchema: { type: "object", required: ["app"], properties: { app: { type: "string" } } } },
   { name: "mab_tasker_run", description: "Tasker profile/condition trigger \u091A\u0932\u093E\u090F\u0901 (L3 \u2014 \u0909\u092A\u092F\u094B\u0917\u0915\u0930\u094D\u0924\u093E \u0915\u0940 \u0905\u0928\u0941\u092E\u0924\u093F \u0906\u0935\u0936\u094D\u092F\u0915)\u0964", inputSchema: { type: "object", required: ["profile"], properties: { profile: { type: "string" }, action: { type: "string" } } } },
+  { name: "mab_find_element", description: "UI element text/desc/id/class \u0938\u0947 \u0922\u0942\u0902\u0922\u0947\u0902 \u0914\u0930 \u0909\u0938\u0915\u0947 \u0915\u0947\u0902\u0926\u094D\u0930 (x,y) + attributes \u0926\u0947\u0902 (accurate targeting)\u0964", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" } } } },
+  { name: "mab_tap_element", description: "specific element (text/desc/id/class) \u092A\u0930 \u0938\u091F\u0940\u0915 \u091F\u0948\u092A \u0915\u0930\u0947\u0902 \u2014 \u043A\u043E\u043E\u0440\u0E14\u0E34\u0928\u0947\u091F\u094D\u0938 \u0915\u0947 \u092C\u091C\u093E\u092F element targeting (insan ki tarah accurate)\u0964", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" } } } },
+  { name: "mab_long_press_element", description: "specific element \u092A\u0930 \u0932\u093E\u0902\u091A \u0927\u094D\u092F\u093E\u0928 (long-press) \u0915\u0930\u0947\u0902\u0964", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" }, durationMs: { type: "number" } } } },
+  { name: "mab_input_element", description: "specific input element \u092E\u0947\u0902 \u091F\u0947\u0915\u094D\u0938\u094D\u091F \u091F\u093E\u0907\u092A \u0915\u0930\u0947\u0902 (target element \u0938\u0947\u091F \u0915\u0930\u0947\u0902, koi \u0915\u093F\u0938\u094D\u092E\u0924 \u0928\u0939\u0940\u0902)\u0964", inputSchema: { type: "object", required: ["text"], properties: { text: { type: "string" }, mode: { type: "string" }, targetText: { type: "string" }, targetDesc: { type: "string" }, targetId: { type: "string" }, targetClass: { type: "string" }, exact: { type: "boolean" } } } },
+  { name: "mab_scroll_to_element", description: "\u0938\u094D\u0915\u094D\u0930\u0949\u0932 \u0915\u0930\u0924\u0947 \u0939\u0941\u090F specific element \u0924\u0915 \u092A\u0939\u0941\u0901\u091A\u0947\u0902\u0964", inputSchema: { type: "object", properties: { direction: { type: "string" }, text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" }, maxScrolls: { type: "number" } } } },
+  { name: "mab_screen_stream", description: "Realtime screen stream start/stop \u0915\u0930\u0947\u0902 \u2014 \u092B\u094B\u0928 periodic screenshot cloud cache \u092E\u0947\u0902 \u0921\u093E\u0932\u0924\u093E \u0939\u0948 (near-live viewing, fastest path)\u0964", inputSchema: { type: "object", properties: { action: { type: "string", enum: ["start", "stop"] }, intervalMs: { type: "number" } } } },
+  { name: "mab_action_history", description: "\u0939\u093E\u0932 \u0915\u0940 \u0938\u092C \u0915\u094D\u0930\u093F\u092F\u094B\u0902 \u0915\u093E history (op, time, result) \u0928\u093F\u0915\u093E\u0932\u0947\u0902\u0964", inputSchema: { type: "object", properties: {} } },
+  { name: "mab_action_undo", description: "last N \u0915\u094D\u0930\u093F\u092F\u094B\u0902 \u0915\u094B best-effort undo \u0915\u0930\u0947\u0902 (back gesture)\u0964", inputSchema: { type: "object", properties: { steps: { type: "number" } } } },
+  { name: "mab_script", description: "Conditional multi-step script \u091A\u0932\u093E\u090F\u0901 \u2014 steps \u092E\u0947\u0902 op, wait (text\u51FA\u73B0), if (condition) \u0936\u093E\u092E\u093F\u0932 \u0939\u094B \u0938\u0915\u0924\u0947 \u0939\u0948\u0902 (advanced tools with condition)\u0964", inputSchema: { type: "object", required: ["steps"], properties: { steps: { type: "array" } } } },
   // Lifecycle, OTA Self-Update, APK Install, Pause/Resume/Restart (L3 Permission Gated)
   { name: "mab_self_update", description: "MAB Bridge APK \u0915\u094B GitHub \u0928\u0935\u0940\u0928\u0924\u092E \u0930\u093F\u0932\u0940\u091C\u093C (\u092F\u093E \u0926\u093F\u090F \u0917\u090F URL) \u0938\u0947 \u0938\u094D\u0935\u0924\u0903 \u0921\u093E\u0909\u0928\u0932\u094B\u0921 \u0935 \u0938\u093E\u0907\u0932\u0947\u0902\u091F \u0905\u092A\u0921\u0947\u091F \u0915\u0930\u0947\u0902 (L3 \u2014 \u0909\u092A\u092F\u094B\u0917\u0915\u0930\u094D\u0924\u093E \u0915\u0940 \u0905\u0928\u0941\u092E\u0924\u093F \u0906\u0935\u0936\u094D\u092F\u0915)\u0964", inputSchema: { type: "object", properties: { url: { type: "string" }, sha256: { type: "string" } } } },
   { name: "mab_install_apk", description: "\u0915\u093F\u0938\u0940 \u092D\u0940 APK \u0915\u094B URL \u0938\u0947 \u0921\u093E\u0909\u0928\u0932\u094B\u0921 \u0915\u0930 \u092B\u094B\u0928 \u092A\u0930 \u0907\u0902\u0938\u094D\u091F\u0949\u0932 \u0915\u0930\u0947\u0902 (L3 \u2014 \u0909\u092A\u092F\u094B\u0917\u0915\u0930\u094D\u0924\u093E \u0915\u0940 \u0905\u0928\u0941\u092E\u0924\u093F \u0906\u0935\u0936\u094D\u092F\u0915)\u0964", inputSchema: { type: "object", required: ["url"], properties: { url: { type: "string" }, sha256: { type: "string" } } } },
@@ -708,6 +774,14 @@ const TOOL_TO_OP = {
   mab_network_status: "network-status",
   mab_app_clear_data: "app-clear-data",
   mab_tasker_run: "tasker-run",
+  mab_find_element: "find-element",
+  mab_tap_element: "tap-element",
+  mab_long_press_element: "long-press-element",
+  mab_input_element: "input-element",
+  mab_scroll_to_element: "scroll-to-element",
+  mab_screen_stream: "screen-stream",
+  mab_action_history: "action-history",
+  mab_action_undo: "action-undo",
   mab_self_update: "self-update",
   mab_install_apk: "install-apk",
   mab_force_stop: "force-stop",
@@ -748,6 +822,7 @@ async function callMcpTool(name, args) {
   }
   if (name === "mab_find_tap") return { content: [{ type: "text", text: JSON.stringify(await handleFindTap(args)) }] };
   if (name === "mab_multi_action") return { content: [{ type: "text", text: JSON.stringify(await handleMultiAction(args)) }] };
+  if (name === "mab_script") return { content: [{ type: "text", text: JSON.stringify(await handleScript(args)) }] };
   if (name === "mab_confirm") {
     const c = await consumeConfirmation(String(args.confId || ""));
     if (!c) throw new HubError(404, "CONFIRM_NOT_FOUND", "\u092A\u0941\u0937\u094D\u091F\u093F \u091F\u094B\u0915\u0928 \u0905\u092E\u093E\u0928\u094D\u092F \u092F\u093E \u0938\u092E\u092F-\u0938\u092E\u093E\u092A\u094D\u0924 \u0939\u0948");
@@ -939,6 +1014,10 @@ Deno.serve(async (req) => {
     if (req.method === "POST" && rawPath === "/v1/multi-action") {
       const body = await req.json().catch(() => ({}));
       return jsonRes({ ok: true, data: await handleMultiAction(body) });
+    }
+    if (req.method === "POST" && rawPath === "/v1/script") {
+      const body = await req.json().catch(() => ({}));
+      return jsonRes({ ok: true, data: await handleScript(body) });
     }
     if (req.method === "POST" && rawPath.startsWith("/v1/memory/")) {
       const m = rawPath.slice("/v1/memory/".length);

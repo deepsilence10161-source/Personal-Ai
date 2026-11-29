@@ -47,6 +47,8 @@ const OP_LEVELS: Record<string, number> = {
   ping: 1,
   "storage-stats": 1,
   "network-status": 1,
+  "find-element": 1,
+  "action-history": 1,
   // L2: Screen/device modifications
   tap: 2,
   "double-tap": 2,
@@ -63,6 +65,12 @@ const OP_LEVELS: Record<string, number> = {
   toast: 2,
   "bridge-reconnect": 2,
   "notifications-dismiss": 2,
+  "tap-element": 2,
+  "long-press-element": 2,
+  "input-element": 2,
+  "scroll-to-element": 2,
+  "screen-stream": 2,
+  "action-undo": 2,
   // L3: Always require explicit user permission (CONFIRMATION_REQUIRED)
   "install-apk": 3,
   "app-clear-data": 3,
@@ -655,6 +663,59 @@ async function handleMultiAction(args: Record<string, unknown>) {
   return { executed: results.length, results };
 }
 
+// ---- Conditional Script Engine (advanced tools with conditions) ----
+async function handleScript(args: Record<string, unknown>) {
+  const steps = args.steps as Array<Record<string, unknown>>;
+  if (!Array.isArray(steps) || steps.length < 1 || steps.length > 20) {
+    throw new HubError(400, "VALIDATION", "script steps में 1 से 20 क्रियतें होनी चाहिए");
+  }
+  const results: Array<Record<string, unknown>> = [];
+  for (let i = 0; i < steps.length; i++) {
+    const st = steps[i];
+    const label = st.label ? String(st.label) : `step${i + 1}`;
+    try {
+      // wait step: wait for text/desc to appear before continuing
+      const wait = st.wait as { text?: string; desc?: string; timeoutMs?: number } | undefined;
+      if (wait) {
+        const found = await executeOp("wait-for-text", {
+          text: wait.text ?? undefined,
+          desc: wait.desc ?? undefined,
+          timeoutMs: wait.timeoutMs ?? 8000,
+        });
+        results.push({ step: label, type: "wait", ok: found.found === true });
+        if (found.found !== true && st.onMissing === "stop") break;
+        continue;
+      }
+      // conditional step: if.text/desc present → skip unless element found
+      const cond = st.if as { text?: string; desc?: string } | undefined;
+      if (cond) {
+        const f = await executeOp("find", {
+          text: cond.text ?? undefined,
+          desc: cond.desc ?? undefined,
+          maxResults: 1,
+        });
+        const found = ((f.matches as Array<Record<string, unknown>>) || []).length > 0;
+        if (!found) {
+          results.push({ step: label, type: "condition", ok: false, skipped: true });
+          continue;
+        }
+      }
+      const data = await executeOp(String(st.op), (st.args as Record<string, unknown>) || {});
+      results.push({ step: label, op: st.op, ok: true, data });
+    } catch (e) {
+      const he = e instanceof HubError ? e : new HubError(500, "ERROR", String((e as Error)?.message || e));
+      results.push({
+        step: label,
+        op: st.op,
+        ok: false,
+        error: { code: he.code, message: he.message, ...(he.data ? { data: he.data } : {}) },
+      });
+      if (st.onError !== "continue") break;
+    }
+  }
+  return { executed: results.length, results };
+}
+
 // ---- Cloud Memory Helpers (Durable across all sessions) ----
 async function memoryOp(mode: "write" | "search" | "forget" | "stats", args: Record<string, unknown>) {
   if (mode === "write") {
@@ -740,6 +801,15 @@ const MCP_TOOLS = [
   { name: "mab_network_status", description: "नेटवर्क स्थिति detail (Wi-Fi/5G,สัญญาณ, IP,  скорость) देखें।", inputSchema: { type: "object", properties: {} } },
   { name: "mab_app_clear_data", description: "किसी ऐप का डेटा/केश擦拭 करें (L3 — उपयोगकर्ता की अनुमति आवश्यक)।", inputSchema: { type: "object", required: ["app"], properties: { app: { type: "string" } } } },
   { name: "mab_tasker_run", description: "Tasker profile/condition trigger चलाएँ (L3 — उपयोगकर्ता की अनुमति आवश्यक)।", inputSchema: { type: "object", required: ["profile"], properties: { profile: { type: "string" }, action: { type: "string" } } } },
+  { name: "mab_find_element", description: "UI element text/desc/id/class से ढूंढें और उसके केंद्र (x,y) + attributes दें (accurate targeting)।", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" } } } },
+  { name: "mab_tap_element", description: "specific element (text/desc/id/class) पर सटीक टैप करें — коорดิनेट्स के बजाय element targeting (insan ki tarah accurate)।", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" } } } },
+  { name: "mab_long_press_element", description: "specific element पर लांच ध्यान (long-press) करें।", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" }, durationMs: { type: "number" } } } },
+  { name: "mab_input_element", description: "specific input element में टेक्स्ट टाइप करें (target element सेट करें, koi किस्मत नहीं)।", inputSchema: { type: "object", required: ["text"], properties: { text: { type: "string" }, mode: { type: "string" }, targetText: { type: "string" }, targetDesc: { type: "string" }, targetId: { type: "string" }, targetClass: { type: "string" }, exact: { type: "boolean" } } } },
+  { name: "mab_scroll_to_element", description: "स्क्रॉल करते हुए specific element तक पहुँचें।", inputSchema: { type: "object", properties: { direction: { type: "string" }, text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" }, maxScrolls: { type: "number" } } } },
+  { name: "mab_screen_stream", description: "Realtime screen stream start/stop करें — फोन periodic screenshot cloud cache में डालता है (near-live viewing, fastest path)।", inputSchema: { type: "object", properties: { action: { type: "string", enum: ["start", "stop"] }, intervalMs: { type: "number" } } } },
+  { name: "mab_action_history", description: "हाल की सब क्रियों का history (op, time, result) निकालें।", inputSchema: { type: "object", properties: {} } },
+  { name: "mab_action_undo", description: "last N क्रियों को best-effort undo करें (back gesture)।", inputSchema: { type: "object", properties: { steps: { type: "number" } } } },
+  { name: "mab_script", description: "Conditional multi-step script चलाएँ — steps में op, wait (text出现), if (condition) शामिल हो सकते हैं (advanced tools with condition)।", inputSchema: { type: "object", required: ["steps"], properties: { steps: { type: "array" } } } },
   // Lifecycle, OTA Self-Update, APK Install, Pause/Resume/Restart (L3 Permission Gated)
   { name: "mab_self_update", description: "MAB Bridge APK को GitHub नवीनतम रिलीज़ (या दिए गए URL) से स्वतः डाउनलोड व साइलेंट अपडेट करें (L3 — उपयोगकर्ता की अनुमति आवश्यक)।", inputSchema: { type: "object", properties: { url: { type: "string" }, sha256: { type: "string" } } } },
   { name: "mab_install_apk", description: "किसी भी APK को URL से डाउनलोड कर फोन पर इंस्टॉल करें (L3 — उपयोगकर्ता की अनुमति आवश्यक)।", inputSchema: { type: "object", required: ["url"], properties: { url: { type: "string" }, sha256: { type: "string" } } } },
@@ -791,6 +861,14 @@ const TOOL_TO_OP: Record<string, string> = {
   mab_network_status: "network-status",
   mab_app_clear_data: "app-clear-data",
   mab_tasker_run: "tasker-run",
+  mab_find_element: "find-element",
+  mab_tap_element: "tap-element",
+  mab_long_press_element: "long-press-element",
+  mab_input_element: "input-element",
+  mab_scroll_to_element: "scroll-to-element",
+  mab_screen_stream: "screen-stream",
+  mab_action_history: "action-history",
+  mab_action_undo: "action-undo",
   mab_self_update: "self-update",
   mab_install_apk: "install-apk",
   mab_force_stop: "force-stop",
@@ -833,6 +911,7 @@ async function callMcpTool(name: string, args: Record<string, unknown>) {
   }
   if (name === "mab_find_tap") return { content: [{ type: "text", text: JSON.stringify(await handleFindTap(args)) }] };
   if (name === "mab_multi_action") return { content: [{ type: "text", text: JSON.stringify(await handleMultiAction(args)) }] };
+  if (name === "mab_script") return { content: [{ type: "text", text: JSON.stringify(await handleScript(args)) }] };
   if (name === "mab_confirm") {
     const c = await consumeConfirmation(String(args.confId || ""));
     if (!c) throw new HubError(404, "CONFIRM_NOT_FOUND", "पुष्टि टोकन अमान्य या समय-समाप्त है");
@@ -1054,6 +1133,11 @@ Deno.serve(async (req) => {
     if (req.method === "POST" && rawPath === "/v1/multi-action") {
       const body = await req.json().catch(() => ({}));
       return jsonRes({ ok: true, data: await handleMultiAction(body) });
+    }
+
+    if (req.method === "POST" && rawPath === "/v1/script") {
+      const body = await req.json().catch(() => ({}));
+      return jsonRes({ ok: true, data: await handleScript(body) });
     }
 
     if (req.method === "POST" && rawPath.startsWith("/v1/memory/")) {

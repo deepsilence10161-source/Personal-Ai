@@ -45,13 +45,50 @@ object CommandExecutor {
     class OpException(val code: String, message: String) : Exception(message)
 
     fun execute(ctx: Context, op: String, args: JSONObject): JSONObject {
-        return try {
+        val res = try {
             JSONObject().put("ok", true).put("data", exec(ctx, op, args))
         } catch (e: OpException) {
             err(e.code, e.message ?: "त्रुटि")
         } catch (e: Exception) {
             err("APP_ERROR", e.message ?: "ऐप त्रुटि")
         }
+        recordHistory(op, args, res)
+        return res
+    }
+
+    // ---- Action history + best-effort undo ----
+    private val history = ArrayDeque<JSONObject>()
+    private fun recordHistory(op: String, args: JSONObject, res: JSONObject) {
+        synchronized(history) {
+            history.addLast(
+                JSONObject()
+                    .put("op", op)
+                    .put("ts", System.currentTimeMillis())
+                    .put("ok", res.optBoolean("ok", false))
+                    .put("args", args.toString().take(160))
+                    .put("result", res.toString().take(160))
+            )
+            if (history.size > 50) history.removeFirst()
+        }
+    }
+
+    fun actionHistory(): JSONObject = synchronized(history) {
+        JSONObject().put("count", history.size).put("items", JSONArray(history.toList()))
+    }
+
+    fun actionUndo(steps: Int): JSONObject {
+        val n = steps.coerceIn(1, 20)
+        var backs = 0
+        for (i in 0 until n) {
+            if (a11yOrNull()?.globalBack() == true) {
+                backs++
+                try { Thread.sleep(120) } catch (_: Exception) {}
+            } else break
+        }
+        synchronized(history) {
+            for (i in 0 until backs) history.removeLast()
+        }
+        return JSONObject().put("undone", backs).put("requested", n)
     }
 
     private fun err(code: String, msg: String): JSONObject =
@@ -95,6 +132,47 @@ object CommandExecutor {
             "network-status" -> return networkStatus(ctx)
             "app-clear-data" -> return appClearData(ctx, args)
             "tasker-run" -> return taskerRun(ctx, args)
+            "find-element" -> return a11y().elementInfo(
+                args.optString("text").ifBlank { null },
+                args.optString("desc").ifBlank { null },
+                args.optString("id").ifBlank { null },
+                args.optString("class").ifBlank { null },
+                args.optBoolean("exact", false),
+            ) ?: JSONObject().put("found", false)
+            "tap-element" -> return a11y().tapElement(
+                args.optString("text").ifBlank { null },
+                args.optString("desc").ifBlank { null },
+                args.optString("id").ifBlank { null },
+                args.optString("class").ifBlank { null },
+                args.optBoolean("exact", false),
+            )
+            "long-press-element" -> return a11y().longPressElement(
+                args.optString("text").ifBlank { null },
+                args.optString("desc").ifBlank { null },
+                args.optString("id").ifBlank { null },
+                args.optString("class").ifBlank { null },
+                args.optBoolean("exact", false),
+                args.optLong("durationMs", 600L),
+            )
+            "input-element" -> return a11y().inputElement(
+                args.optString("text"),
+                args.optString("mode", "replace"),
+                args.optString("targetText").ifBlank { null },
+                args.optString("targetDesc").ifBlank { null },
+                args.optString("targetId").ifBlank { null },
+                args.optString("targetClass").ifBlank { null },
+                args.optBoolean("exact", false),
+            )
+            "scroll-to-element" -> return a11y().scrollToElement(
+                args.optString("direction", "down"),
+                args.optString("text").ifBlank { null },
+                args.optString("desc").ifBlank { null },
+                args.optString("id").ifBlank { null },
+                args.optString("class").ifBlank { null },
+                args.optBoolean("exact", false),
+                args.optInt("maxScrolls", 20),
+            )
+            "screen-stream" -> return screenStream(ctx, args)
             "install-apk" -> return installApk(ctx, args)
             "self-update" -> {
                 val u = args.optString("url").ifBlank { CloudDefaults.DEFAULT_APK_URL }
@@ -605,6 +683,45 @@ object CommandExecutor {
                 .put("note", "Tasker ऐप install व API enable करना आवश्यक है")
         }
     }
+
+    private val streamLock = Any()
+    @Volatile private var streamRunning = false
+    private var streamThread: Thread? = null
+
+    /** Realtime screen stream — device periodic capture + cloud cache push (near-live viewing). */
+    private fun screenStream(ctx: Context, args: JSONObject): JSONObject {
+        val action = args.optString("action", "start")
+        return synchronized(streamLock) {
+            if (action == "stop") {
+                streamRunning = false
+                streamThread?.interrupt()
+                streamThread = null
+                return JSONObject().put("streaming", false).put("stopped", true)
+            }
+            if (streamRunning) return JSONObject().put("streaming", true).put("already", true)
+            streamRunning = true
+            val intervalMs = args.optLong("intervalMs", 2000L).coerceIn(500L, 10000L)
+            val t = Thread {
+                while (streamRunning) {
+                    try {
+                        val a = a11yOrNull()
+                        val shot = a?.grabScreenshotA11y(640, 50) ?: ScreenCapture.grab(640, 50)
+                        if (shot != null) {
+                            NodeBridgeService.getInstance()?.pushScreenshotToCloud(shot)
+                        }
+                    } catch (_: Exception) {
+                    }
+                    try { Thread.sleep(intervalMs) } catch (_: Exception) {}
+                }
+            }
+            streamThread = t
+            t.isDaemon = true
+            t.start()
+            JSONObject().put("streaming", true).put("intervalMs", intervalMs)
+        }
+    }
+
+    private fun a11yOrNull(): MabAccessibilityService? = try { a11y() } catch (_: Exception) { null }
 
     private fun appsList(ctx: Context): JSONObject {
         val pm: PackageManager = ctx.packageManager
