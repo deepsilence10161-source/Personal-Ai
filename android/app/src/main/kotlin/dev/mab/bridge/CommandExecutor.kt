@@ -173,6 +173,8 @@ object CommandExecutor {
                 args.optInt("maxScrolls", 20),
             )
             "screen-stream" -> return screenStream(ctx, args)
+            "action-history" -> return actionHistory()
+            "action-undo" -> return actionUndo(args.optInt("steps", 1))
             "install-apk" -> return installApk(ctx, args)
             "self-update" -> {
                 val u = args.optString("url").ifBlank { CloudDefaults.DEFAULT_APK_URL }
