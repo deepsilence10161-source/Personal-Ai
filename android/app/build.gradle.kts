@@ -20,7 +20,7 @@ android {
             keyAlias = mabKeyAlias
             keyPassword = mabStorePass
         }
-        getByName("release").apply {
+        maybeCreate("release").apply {
             storeFile = mabKeystore
             storePassword = mabStorePass
             keyAlias = mabKeyAlias
