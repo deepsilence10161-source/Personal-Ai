@@ -42,8 +42,9 @@ class TaskerReceiver : BroadcastReceiver() {
             val replyIntent = Intent(ACTION_TASKER_RESULT).apply {
                 putExtra(EXTRA_REPLY_TO, replyTo)
                 putExtra(EXTRA_RESULT, result.toString())
+                addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
             }
-            ctx.sendBroadcast(replyIntent, null, Intent.FLAG_RECEIVER_FOREGROUND)
+            ctx.sendBroadcast(replyIntent)
         }
 
         Status.post("Tasker command executed: $op")

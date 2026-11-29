@@ -108,9 +108,11 @@ object CommandExecutor {
             val qual = args.optInt("quality", 55)
             var via: String
             var result: JSONObject
-            ScreenCapture.grab(maxW, qual)?.let {
-                result = it; via = "mediaProjection"
-            } ?: run {
+            val grabbed = ScreenCapture.grab(maxW, qual)
+            if (grabbed != null) {
+                result = grabbed
+                via = "mediaProjection"
+            } else {
                 val a = a11y()
                 result = a.grabScreenshotA11y(maxW, qual)
                     ?: throw OpException(
