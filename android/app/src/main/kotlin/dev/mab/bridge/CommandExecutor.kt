@@ -118,14 +118,14 @@ object CommandExecutor {
             "recents" -> JSONObject().put("ok", a.globalRecents()).put("key", "recents")
             "notifications" -> JSONObject().put("ok", a.globalNotifications()).put("key", "notifications")
             "volume-up" -> {
-                val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
-                val ok = am != null && am.adjustVolume(android.media.AudioManager.STREAM_MUSIC, 1) >= 0
-                JSONObject().put("ok", ok).put("key", "volume-up")
+                val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                am?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, 0)
+                JSONObject().put("ok", am != null).put("key", "volume-up")
             }
             "volume-down" -> {
-                val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
-                val ok = am != null && am.adjustVolume(android.media.AudioManager.STREAM_MUSIC, -1) >= 0
-                JSONObject().put("ok", ok).put("key", "volume-down")
+                val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                am?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, 0)
+                JSONObject().put("ok", am != null).put("key", "volume-down")
             }
             else -> throw OpException("VALIDATION", "key: back|home|recents|notifications|volume-up|volume-down")
         }
