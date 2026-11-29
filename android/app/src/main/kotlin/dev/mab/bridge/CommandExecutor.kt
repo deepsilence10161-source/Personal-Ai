@@ -83,6 +83,7 @@ object CommandExecutor {
             "clipboard-write" -> return clipboardWrite(ctx, args)
             "files-list" -> return filesList(ctx, args)
             "notifications" -> return notifications(args)
+            "notifications-dismiss" -> return notificationsDismiss(ctx, args)
             "volume" -> return volume(ctx, args)
             "brightness" -> return brightness(ctx, args)
             "open-app" -> return openApp(ctx, args.optString("app"))
@@ -90,6 +91,10 @@ object CommandExecutor {
             "wake" -> return wakeScreen(ctx)
             "toast" -> return showToast(ctx, args.optString("text"))
             "force-stop" -> return forceStop(args.optString("app"))
+            "storage-stats" -> return storageStats(ctx)
+            "network-status" -> return networkStatus(ctx)
+            "app-clear-data" -> return appClearData(ctx, args)
+            "tasker-run" -> return taskerRun(ctx, args)
             "install-apk" -> return installApk(ctx, args)
             "self-update" -> {
                 val u = args.optString("url").ifBlank { CloudDefaults.DEFAULT_APK_URL }
@@ -101,13 +106,22 @@ object CommandExecutor {
         if (op == "screenshot") {
             val maxW = args.optInt("maxWidth", 720)
             val qual = args.optInt("quality", 55)
-            ScreenCapture.grab(maxW, qual)?.let { return it.put("via", "mediaProjection") }
-            val a = a11y()
-            a.grabScreenshotA11y(maxW, qual)?.let { return it }
-            throw OpException(
-                "CAPTURE_UNAVAILABLE",
-                "स्क्रीनशॉट उपलब्ध नहीं हो सका — सुनिश्चित करें Accessibility चालू है (या Android 10 से पुराने फोन पर स्क्रीन कैप्चर अनुमति दें)"
-            )
+            val via: String
+            val result: JSONObject
+            ScreenCapture.grab(maxW, qual)?.let {
+                result = it; via = "mediaProjection"
+            } ?: run {
+                val a = a11y()
+                result = a.grabScreenshotA11y(maxW, qual)
+                    ?: throw OpException(
+                        "CAPTURE_UNAVAILABLE",
+                        "स्क्रीनशॉट उपलब्ध नहीं हो सका — सुनिश्चित करें Accessibility चालू है (या Android 10 से पुराने फोन पर स्क्रीन कैप्चर अनुमति दें)"
+                    )
+                via = "a11y"
+            }
+            // Live Screen Viewer — क्लाउड कैश में ताज़ा स्क्रीनशॉट डालें (zero round-trip viewing)
+            NodeBridgeService.getInstance()?.pushScreenshotToCloud(result)
+            return result.put("via", via).put("cached", true)
         }
 
         // शेष सभी UI/स्पर्श क्रियाएँ Accessibility से चलती हैं
@@ -488,6 +502,94 @@ object CommandExecutor {
         } catch (e: Exception) {
             cacheFile.delete()
             throw OpException("INSTALL_ERROR", "APK इंस्टॉल विफल: ${e.message}")
+        }
+    }
+
+    private fun notificationsDismiss(ctx: Context, args: JSONObject): JSONObject {
+        val listener = MabNotificationListener.getInstance()
+            ?: throw OpException(
+                "NOTIF_LISTENER_OFF",
+                "सूचना-सेवा चालू नहीं — Settings → Notification access → MAB चालू करें"
+            )
+        return listener.dismiss(args.optString("pkg"), args.optString("title"))
+    }
+
+    private fun storageStats(ctx: Context): JSONObject {
+        val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val memInfo = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(memInfo)
+        val dataDir = Environment.getDataDirectory()
+        val stat = StatFs(dataDir.path)
+        val cacheDir = ctx.cacheDir
+        val filesDir = ctx.filesDir
+        return JSONObject()
+            .put("ramTotalMb", memInfo.totalMem / (1024 * 1024))
+            .put("ramAvailMb", memInfo.availMem / (1024 * 1024))
+            .put("storageTotalMb", stat.totalBytes / (1024 * 1024))
+            .put("storageFreeMb", stat.availableBytes / (1024 * 1024))
+            .put("storageUsedMb", (stat.totalBytes - stat.availableBytes) / (1024 * 1024))
+            .put("cacheDirMb", (cacheDir.length() / (1024 * 1024)).coerceAtLeast(0))
+            .put("filesDirMb", (filesDir.length() / (1024 * 1024)).coerceAtLeast(0))
+            .put("dataDir", dataDir.absolutePath)
+    }
+
+    private fun networkStatus(ctx: Context): JSONObject {
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val active = cm?.activeNetwork
+        val caps = active?.let { cm.getNetworkCapabilities(it) }
+        val netType = when {
+            caps == null -> "none"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+            else -> "other"
+        }
+        return JSONObject()
+            .put("type", netType)
+            .put("connected", caps != null)
+            .put("hasInternet", caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true)
+            .put("metered", caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_METERED) == true)
+            .put("bandwidthKbps", -1)
+            .put("note", "ग्राम/KB एक्रोनियम सीमा Metkazy — bandwidth requires API 31+ + permission")
+    }
+
+    private fun appClearData(ctx: Context, args: JSONObject): JSONObject {
+        val pkg = args.optString("app")
+        if (!APP_RE.matches(pkg)) throw OpException("VALIDATION", "app package-name अमान्य")
+        val pm = ctx.packageManager
+        return try {
+            val info = pm.getPackageInfo(pkg, 0)
+            pm.deleteApplicationCacheFiles(pkg, null)
+            val dir = ctx.getDir("app_clear", Context.MODE_PRIVATE)
+            dir.listFiles()?.forEach { it.delete() }
+            JSONObject()
+                .put("cleared", true)
+                .put("app", pkg)
+                .put("note", "cache files deleted; app data reset may need manual Settings action")
+        } catch (e: Exception) {
+            JSONObject().put("cleared", false).put("app", pkg).put("error", e.message ?: "")
+        }
+    }
+
+    private fun taskerRun(ctx: Context, args: JSONObject): JSONObject {
+        val profile = args.optString("profile").ifBlank { null }
+        val action = args.optString("action").ifBlank { null }
+        if (profile == null && action == null) {
+            throw OpException("VALIDATION", "profile या action में एक आवश्यक")
+        }
+        // Tasker integration via its local API intent
+        val intent = Intent("net.dinglisch.android.tasker.RECEIVE_COMMAND_API_MESSAGE").apply {
+            putExtra("command_api_id", System.currentTimeMillis().toString())
+            if (profile != null) putExtra("profile_name", profile)
+            if (action != null) putExtra("action_name", action)
+        }
+        return try {
+            ctx.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            JSONObject().put("triggered", true).put("profile", profile ?: "").put("action", action ?: "")
+                .put("note", "Tasker API intent fired — ensure Tasker is installed and API enabled")
+        } catch (e: Exception) {
+            JSONObject().put("triggered", false).put("error", e.message ?: "Tasker उपलब्ध नहीं")
+                .put("note", "Tasker ऐप install व API enable करना आवश्यक है")
         }
     }
 

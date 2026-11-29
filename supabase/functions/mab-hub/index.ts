@@ -45,6 +45,8 @@ const OP_LEVELS: Record<string, number> = {
   "device-specs": 1,
   "bridge-status": 1,
   ping: 1,
+  "storage-stats": 1,
+  "network-status": 1,
   // L2: Screen/device modifications
   tap: 2,
   "double-tap": 2,
@@ -60,8 +62,11 @@ const OP_LEVELS: Record<string, number> = {
   brightness: 2,
   toast: 2,
   "bridge-reconnect": 2,
+  "notifications-dismiss": 2,
   // L3: Always require explicit user permission (CONFIRMATION_REQUIRED)
   "install-apk": 3,
+  "app-clear-data": 3,
+  "tasker-run": 3,
   "self-update": 3,
   "force-stop": 3,
   "bridge-pause": 3,
@@ -211,6 +216,30 @@ async function pruneStale() {
     dbRest(`mab_commands?expires_at=lt.${encodeURIComponent(cutoffCmd)}`, { method: "DELETE" }),
     dbRest(`mab_confirmations?expires_at=lt.${encodeURIComponent(nowIso)}`, { method: "DELETE" }),
   ]);
+}
+
+// ---- Screenshot Cache (for instant live-screen viewing) ----
+async function saveScreenshot(data: string, width: number, height: number, via: string) {
+  await dbRest("mab_screen_cache", {
+    method: "POST",
+    headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({
+      device_id: "default",
+      data,
+      width: width || 0,
+      height: height || 0,
+      via: via || "a11y",
+    }),
+  });
+}
+
+async function getLatestScreenshot() {
+  const r = await dbRest(
+    `mab_screen_cache?device_id=eq.default&order=created_at.desc&limit=1&select=*`,
+  );
+  if (!r.ok) return null;
+  const rows = await r.json();
+  return rows?.[0] || null;
 }
 
 function matchSensitive(pkg: string | null | undefined, op: string) {
@@ -550,6 +579,21 @@ async function executeOp(
   const timeoutMs =
     action === "install-apk" ? 45_000 : action === "screenshot" ? 20_000 : action === "wait-for-text" ? 32_000 : 15_000;
 
+  // Cloud-side screenshot cache operations (no phone round-trip needed)
+  if (action === "screenshot-latest") {
+    const cached = await getLatestScreenshot();
+    if (!cached || !cached.data) {
+      throw new HubError(404, "NO_CACHE", "क्लाउड कैश में कोई स्क्रीनशॉट नहीं है — पहले screenshot या screen-push चलाएँ");
+    }
+    return { base64: cached.data, width: cached.width, height: cached.height, via: cached.via, cachedAt: cached.created_at };
+  }
+  if (action === "screenshot-push") {
+    const b64 = String(args.base64 || "");
+    if (!b64) throw new HubError(400, "VALIDATION", "base64 आवश्यक है");
+    await saveScreenshot(b64, Number(args.width || 0), Number(args.height || 0), String(args.via || "a11y"));
+    return { pushed: true, width: args.width, height: args.height };
+  }
+
   const data = await dispatchToPhone(action, args, timeoutMs);
   if (typeof data?.foreground === "string" && data.foreground) {
     updateDeviceRow({ foreground_app: data.foreground, last_seen_at: new Date().toISOString() }).catch(() => {});
@@ -689,6 +733,13 @@ const MCP_TOOLS = [
   { name: "mab_clipboard_read", description: "क्लिपबोर्ड सामग्री पढ़ें।", inputSchema: { type: "object", properties: {} } },
   { name: "mab_clipboard_write", description: "क्लिपबोर्ड में टेक्स्ट लिखें।", inputSchema: { type: "object", required: ["text"], properties: { text: { type: "string" } } } },
   { name: "mab_multi_action", description: "एक ही कॉल में 1–10 क्रमबद्ध क्रियाएँ चलाएँ।", inputSchema: { type: "object", required: ["steps"], properties: { steps: { type: "array" }, continueOnError: { type: "boolean" } } } },
+  { name: "mab_screenshot_latest", description: "क्लाउड कैश से नवीनतम स्क्रीनशॉट तुरंत लें (live screen viewing — fastest path, कोई फोन round-trip नहीं)।", inputSchema: { type: "object", properties: {} } },
+  { name: "mab_screen_push", description: "फोन से एक स्क्रीनशॉट क्लाउड कैश में डालें (device-side push, live viewer के लिए)।", inputSchema: { type: "object", required: ["base64"], properties: { base64: { type: "string" }, width: { type: "number" }, height: { type: "number" }, via: { type: "string" } } } },
+  { name: "mab_notifications_dismiss", description: "किसी सूचना को dismissed (बंद) करें।", inputSchema: { type: "object", required: ["pkg"], properties: { pkg: { type: "string" }, title: { type: "string" } } } },
+  { name: "mab_storage_stats", description: "फोन स्टोरेज का बॉटम-लाइन 🔍 (RAM, storage, free/total, MB/GB)।", inputSchema: { type: "object", properties: {} } },
+  { name: "mab_network_status", description: "नेटवर्क स्थिति detail (Wi-Fi/5G,สัญญาณ, IP,  скорость) देखें।", inputSchema: { type: "object", properties: {} } },
+  { name: "mab_app_clear_data", description: "किसी ऐप का डेटा/केश擦拭 करें (L3 — उपयोगकर्ता की अनुमति आवश्यक)।", inputSchema: { type: "object", required: ["app"], properties: { app: { type: "string" } } } },
+  { name: "mab_tasker_run", description: "Tasker profile/condition trigger चलाएँ (L3 — उपयोगकर्ता की अनुमति आवश्यक)।", inputSchema: { type: "object", required: ["profile"], properties: { profile: { type: "string" }, action: { type: "string" } } } },
   // Lifecycle, OTA Self-Update, APK Install, Pause/Resume/Restart (L3 Permission Gated)
   { name: "mab_self_update", description: "MAB Bridge APK को GitHub नवीनतम रिलीज़ (या दिए गए URL) से स्वतः डाउनलोड व साइलेंट अपडेट करें (L3 — उपयोगकर्ता की अनुमति आवश्यक)।", inputSchema: { type: "object", properties: { url: { type: "string" }, sha256: { type: "string" } } } },
   { name: "mab_install_apk", description: "किसी भी APK को URL से डाउनलोड कर फोन पर इंस्टॉल करें (L3 — उपयोगकर्ता की अनुमति आवश्यक)।", inputSchema: { type: "object", required: ["url"], properties: { url: { type: "string" }, sha256: { type: "string" } } } },
@@ -733,6 +784,13 @@ const TOOL_TO_OP: Record<string, string> = {
   mab_notifications: "notifications",
   mab_clipboard_read: "clipboard-read",
   mab_clipboard_write: "clipboard-write",
+  mab_screenshot_latest: "screenshot-latest",
+  mab_screen_push: "screenshot-push",
+  mab_notifications_dismiss: "notifications-dismiss",
+  mab_storage_stats: "storage-stats",
+  mab_network_status: "network-status",
+  mab_app_clear_data: "app-clear-data",
+  mab_tasker_run: "tasker-run",
   mab_self_update: "self-update",
   mab_install_apk: "install-apk",
   mab_force_stop: "force-stop",
@@ -784,6 +842,25 @@ async function callMcpTool(name: string, args: Record<string, unknown>) {
   if (name === "mab_memory_write") return { content: [{ type: "text", text: JSON.stringify(await memoryOp("write", args)) }] };
   if (name === "mab_memory_search") return { content: [{ type: "text", text: JSON.stringify(await memoryOp("search", args)) }] };
   if (name === "mab_memory_forget") return { content: [{ type: "text", text: JSON.stringify(await memoryOp("forget", args)) }] };
+
+  if (name === "mab_screenshot_latest") {
+    const cached = await getLatestScreenshot();
+    if (!cached || !cached.data) {
+      throw new HubError(404, "NO_CACHE", "क्लाउड कैश में कोई स्क्रीनशॉट नहीं है — पहले mab_screenshot या mab_screen_push चलाएँ");
+    }
+    return {
+      content: [
+        { type: "image", mimeType: "image/jpeg", data: cached.data as string },
+        { type: "text", text: JSON.stringify({ width: cached.width, height: cached.height, via: cached.via, cachedAt: cached.created_at }) },
+      ],
+    };
+  }
+  if (name === "mab_screen_push") {
+    const b64 = String(args.base64 || "");
+    if (!b64) throw new HubError(400, "VALIDATION", "base64 आवश्यक है");
+    await saveScreenshot(b64, Number(args.width || 0), Number(args.height || 0), String(args.via || "a11y"));
+    return { content: [{ type: "text", text: JSON.stringify({ pushed: true, width: args.width, height: args.height }) }] };
+  }
 
   const mapped = TOOL_TO_OP[name];
   if (!mapped) throw new HubError(400, "UNKNOWN_TOOL", `अज्ञात टूल: ${name}`);
@@ -936,6 +1013,29 @@ Deno.serve(async (req) => {
     // 6. REST API Endpoints (/v1/status, /v1/confirm, /v1/op, /v1/<op>)
     if (req.method === "GET" && rawPath === "/v1/status") {
       return jsonRes({ ok: true, data: await buildFullStatus() });
+    }
+
+    // 6a. Live Screen Viewer — get latest cached screenshot (instant, no phone round-trip)
+    if (req.method === "GET" && rawPath === "/v1/screen/latest") {
+      const cached = await getLatestScreenshot();
+      if (!cached || !cached.data) {
+        return jsonRes({ ok: false, error: { code: "NO_CACHE", message: "क्लाउड कैश में कोई स्क्रीनशॉट नहीं है" } }, 404);
+      }
+      return new Response(JSON.stringify({
+        ok: true,
+        data: { base64: cached.data, width: cached.width, height: cached.height, via: cached.via, cachedAt: cached.created_at },
+      }), {
+        headers: { "Content-Type": "application/json; charset=utf-8", ...CORS },
+      });
+    }
+
+    // 6b. Live Screen Viewer — device pushes a screenshot into the cache
+    if (req.method === "POST" && rawPath === "/v1/screen/push") {
+      const body = await req.json().catch(() => ({}));
+      const b64 = String(body.base64 || "");
+      if (!b64) return jsonRes({ ok: false, error: "base64 आवश्यक है" }, 400);
+      await saveScreenshot(b64, Number(body.width || 0), Number(body.height || 0), String(body.via || "a11y"));
+      return jsonRes({ ok: true, pushed: true, width: body.width, height: body.height });
     }
 
     if (req.method === "POST" && rawPath === "/v1/confirm") {

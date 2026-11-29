@@ -34,4 +34,7 @@
     <string name="warn_bad_token">कुंजी कम से कम 16 अक्षर की होनी चाहिए</string>
     <string name="warn_local_only">केवल सुरक्षित https:// या wss:// क्लाउड URL मान्य है</string>
     <string name="warn_service_off">सेवा शुरू हो रही है…</string>
+    <string name="tasker_integration">Tasker Integration</string>
+    <string name="tasker_desc">MAB Bridge Tasker को command भेज सकता है (tap, open-app, screen, और अधिक)। Tasker से MAB Bridge को command भेजने के लिए Tasker में action: dev.mab.bridge.TASKER_COMMAND set करें, extras में op व args JSON दें।</string>
+    <string name="status_screenshot_cached">✓ स्क्रीनशॉट क्लाउड कैश में सहेज दिया गया (live viewer तुरंत दिखा सके)</string>
 </resources>

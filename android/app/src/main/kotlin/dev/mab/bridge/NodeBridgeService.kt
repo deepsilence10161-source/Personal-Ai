@@ -722,6 +722,32 @@ class NodeBridgeService : Service() {
 
     fun isWsConnected(): Boolean = wsJoined
 
+    /**
+     * Live Screen Viewer — latest screenshot को क्लाउड कैश में डालता है।
+     * यह screenshot op के बाद automatic fire करता है, ताकि उपयोगकर्ता/एजेंट
+     * /v1/screen/latest से तुरंत (zero round-trip) live screen देख सके।
+     */
+    fun pushScreenshotToCloud(result: JSONObject) {
+        val b64 = result.optString("base64")
+        if (b64.isBlank()) return
+        workerPool.execute {
+            try {
+                val hub = buildHubUrl()
+                val payload = JSONObject()
+                    .put("base64", b64)
+                    .put("width", result.optInt("width", 0))
+                    .put("height", result.optInt("height", 0))
+                    .put("via", result.optString("via", "a11y"))
+                val req = Request.Builder()
+                    .url("$hub/v1/screen/push")
+                    .header("Authorization", "Bearer ${SettingsRepository.appToken()}")
+                    .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+                apiHttp.newCall(req).execute().close()
+            } catch (_: Exception) {}
+        }
+    }
+
     fun sendForeground(pkg: String) {
         // केवल जब मुख्य पैकेज बदले, हल्के रूप में सिंक करें
         if (pkg.isNotBlank()) {

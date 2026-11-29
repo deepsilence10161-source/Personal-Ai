@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MAB Bridge APK — संस्करण तुलना</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: linear-gradient(135deg, #0f0f1a 0%, #1a1a2e 50%, #16213e 100%);
+    color: #e0e0e0;
+    padding: 30px 20px;
+    min-height: 100vh;
+  }
+  h1 {
+    font-size: 26px;
+    text-align: center;
+    margin-bottom: 6px;
+    background: linear-gradient(90deg, #00d4aa, #00b8ff);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    background-clip: text;
+  }
+  .sub { text-align: center; color: #888; font-size: 13px; margin-bottom: 28px; }
+
+  .legend {
+    display: flex; justify-content: center; gap: 20px; flex-wrap: wrap;
+    margin-bottom: 24px;
+  }
+  .legend-item {
+    display: flex; align-items: center; gap: 8px; font-size: 13px;
+  }
+  .dot { width: 12px; height: 12px; border-radius: 3px; }
+  .dot-old { background: #ff6b6b; }
+  .dot-cur { background: #feca57; }
+  .dot-future { background: #00d4aa; }
+
+  .table-wrap {
+    max-width: 1100px; margin: 0 auto;
+    background: #1e1e2e; border-radius: 16px; overflow: hidden;
+    border: 1px solid #2a2a3e;
+    box-shadow: 0 8px 32px rgba(0,0,0,0.4);
+  }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { padding: 14px 16px; text-align: left; vertical-align: top; }
+  thead th {
+    background: #16162a;
+    font-size: 14px; font-weight: 700;
+    border-bottom: 2px solid #2a2a3e;
+  }
+  thead th.col-old { color: #ff6b6b; }
+  thead th.col-cur { color: #feca57; }
+  thead th.col-future { color: #00d4aa; }
+  tbody tr { border-bottom: 1px solid #2a2a3e; }
+  tbody tr:last-child { border-bottom: none; }
+  tbody td:first-child {
+    font-weight: 600; color: #aaa;
+    width: 190px;
+    background: #181828;
+  }
+  td.old { color: #c0392b; }
+  td.cur { color: #d68910; }
+  td.future { color: #00a085; }
+  .yes { color: #00d4aa; font-weight: 700; }
+  .no { color: #ff4757; }
+  .partial { color: #feca57; }
+
+  .badge {
+    display: inline-block; padding: 2px 8px; border-radius: 6px;
+    font-size: 11px; font-weight: 700; margin-right: 4px;
+  }
+  .badge-old { background: rgba(255,107,107,0.15); color: #ff6b6b; }
+  .badge-cur { background: rgba(254,202,87,0.15); color: #feca57; }
+  .badge-future { background: rgba(0,212,170,0.15); color: #00d4aa; }
+
+  .section-title {
+    max-width: 1100px; margin: 30px auto 14px;
+    font-size: 16px; font-weight: 700; color: #00b8ff;
+  }
+</style>
+</head>
+<body>
+
+<h1>📱 MAB Bridge APK — संस्करण तुलना</h1>
+<div class="sub">old (v1.4.0) · current (v2.0.0) · future (v2.1+) — शून्य-Termux, free, unlimited, forever</div>
+
+<div class="legend">
+  <div class="legend-item"><span class="dot dot-old"></span> old — v1.4.0 (versionCode 13)</div>
+  <div class="legend-item"><span class="dot dot-cur"></span> current — v2.0.0 (versionCode 20)</div>
+  <div class="legend-item"><span class="dot dot-future"></span> future — v2.1+ (planned)</div>
+</div>
+
+<div class="table-wrap">
+<table>
+  <thead>
+    <tr>
+      <th style="width:190px">विषय</th>
+      <th class="col-old">old — v1.4.0</th>
+      <th class="col-cur">current — v2.0.0</th>
+      <th class="col-future">future — v2.1+</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>संस्करण / versionCode</td>
+      <td class="old">1.4.0 / 13</td>
+      <td class="cur"><span class="yes">2.0.0 / 20</span></td>
+      <td class="future">2.1.0 / 21+</td>
+    </tr>
+    <tr>
+      <td>Termux केबिनेट</td>
+      <td class="old"><span class="no">✓ आवश्यक</span> — टनल, node सर्वर, device ops</td>
+      <td class="cur"><span class="yes">✓ 100%消除</span> — Termux कहीं भी नहीं</td>
+      <td class="future"><span class="yes">✓消除</span> — और भी स्वतः</td>
+    </tr>
+    <tr>
+      <td>क्लाउड控制平面</td>
+      <td class="old"><span class="no">Cloudflare tunnel</span> — URL बदलता रहता</td>
+      <td class="cur"><span class="yes">Supabase mab-hub</span> — permanent, unchanging</td>
+      <td class="future"><span class="yes">Supabase mab-hub</span> + auto-scale</td>
+    </tr>
+    <tr>
+      <td>VPN / टनल依赖</td>
+      <td class="old"><span class="no">cloudflared needed</span></td>
+      <td class="cur"><span class="yes">None</span> — direct WSS</td>
+      <td class="future"><span class="yes">None</span></td>
+    </tr>
+    <tr>
+      <td>Realtime快速路径</td>
+      <td class="old"><span class="no">None</span> — polling only</td>
+      <td class="cur"><span class="yes">Supabase Realtime WSS</span> (~75ms)</td>
+      <td class="future"><span class="yes">WSS + WebTransport</span></td>
+    </tr>
+    <tr>
+      <td>Fallback路径</td>
+      <td class="old">polling</td>
+      <td class="cur"><span class="yes">Postgres mailbox</span> (/device/sync)</td>
+      <td class="future"><span class="yes">Postgres + queue</span></td>
+    </tr>
+    <tr>
+      <td>屏幕截图 (screenshot)</td>
+      <td class="old"><span class="partial">MediaProjection only</span> —每次需要 अनुमति</td>
+      <td class="cur"><span class="yes">Android 11+ popup-free a11y</span> + MediaProjection fallback</td>
+      <td class="future"><span class="yes">a11y + cached + live viewer</span></td>
+    </tr>
+    <tr>
+      <td>Live Screen Viewer</td>
+      <td class="old"><span class="no">None</span></td>
+      <td class="cur"><span class="partial">Hub cache + web viewer</span></td>
+      <td class="future"><span class="yes">Realtime streaming viewer</span></td>
+    </tr>
+    <tr>
+      <td>MCP टूल</td>
+      <td class="old"><span class="no">None</span></td>
+      <td class="cur"><span class="yes">43 tools</span></td>
+      <td class="future"><span class="yes">50+ tools</span></td>
+    </tr>
+    <tr>
+      <td>总设备操作 (native ops)</td>
+      <td class="old">~25 ops</td>
+      <td class="cur"><span class="yes">43 ops</span></td>
+      <td class="future"><span class="yes">55+ ops</span></td>
+    </tr>
+    <tr>
+      <td>साइलेंट सेल्फ़-अपडेट</td>
+      <td class="old"><span class="no">Manual only</span></td>
+      <td class="cur"><span class="yes">PackageInstaller USER_ACTION_NOT_REQUIRED</span></td>
+      <td class="future"><span class="yes">+ SHA-256 verify + auto-restart</span></td>
+    </tr>
+    <tr>
+      <td>APK इंस्टॉल (जब unknown source)</td>
+      <td class="old"><span class="no">Manual</span></td>
+      <td class="cur"><span class="yes">ACTION_MANAGE_UNKNOWN_APP_SOURCES</span> one-tap</td>
+      <td class="future"><span class="yes">Fully silent (API 31+)</span></td>
+    </tr>
+    <tr>
+      <td>Tasker桥接</td>
+      <td class="old"><span class="no">None</span></td>
+      <td class="cur"><span class="partial">tasker-run op + TaskerReceiver</span></td>
+      <td class="future"><span class="yes">Full Tasker profile sync</span></td>
+    </tr>
+    <tr>
+      <td>Claude Code / Codex</td>
+      <td class="old"><span class="no">Not supported</span></td>
+      <td class="cur"><span class="yes">MCP server ready</span></td>
+      <td class="future"><span class="yes">+ streaming + agent memory</span></td>
+    </tr>
+    <tr>
+      <td>क्लाउड स्मृति (memory)</td>
+      <td class="old"><span class="no">None</span></td>
+      <td class="cur"><span class="yes">mab_memory table (write/search/forget)</span></td>
+      <td class="future"><span class="yes">+ vector search</span></td>
+    </tr>
+    <tr>
+      <td>L3 अनुमति gate</td>
+      <td class="old"><span class="no">None</span></td>
+      <td class="cur"><span class="yes">CONFIRMATION_REQUIRED → mab_confirm</span></td>
+      <td class="future"><span class="yes">+ per-op policy</span></td>
+    </tr>
+    <tr>
+      <td>संवेदनशील ऐप सुरक्षा</td>
+      <td class="old"><span class="no">None</span></td>
+      <td class="cur"><span class="yes">Banking/Messaging/Installer gate</span></td>
+      <td class="future"><span class="yes">+ custom rules</span></td>
+    </tr>
+    <tr>
+      <td>NetworkCallback (instant reconnect)</td>
+      <td class="old"><span class="no">None</span></td>
+      <td class="cur"><span class="yes"><1s Wi-Fi/5G switch</span></td>
+      <td class="future"><span class="yes">+ multi-network</span></td>
+    </tr>
+    <tr>
+      <td>WakeLock / 24×7</td>
+      <td class="old"><span class="partial">PARTIAL_WAKE_LOCK</span></td>
+      <td class="cur"><span class="yes">PARTIAL_WAKE_LOCK + battery-opt</span></td>
+      <td class="future"><span class="yes">+ Doze-aware</span></td>
+    </tr>
+    <tr>
+      <td>Boot / reboot auto-start</td>
+      <td class="old"><span class="partial">BOOT_COMPLETED</span></td>
+      <td class="cur"><span class="yes">BOOT + LOCKED_BOOT + MY_PACKAGE_REPLACED</span></td>
+      <td class="future"><span class="yes">+ WORK_PROFILE_BOOT</span></td>
+    </tr>
+    <tr>
+      <td>UI भाषा</td>
+      <td class="old">Hinglish/English</td>
+      <td class="cur"><span class="yes">Pure Hindi (शून्य-Termux)</span></td>
+      <td class="future"><span class="yes">Pure Hindi</span></td>
+    </tr>
+    <tr>
+      <td>APK आकार / RAM footprint</td>
+      <td class="old">~1.5 MB / moderate</td>
+      <td class="cur"><span class="yes">1.4 MB / lean</span> (single dep: okhttp)</td>
+      <td class="future"><span class="yes">~1.4 MB / leanest</span></td>
+    </tr>
+    <tr>
+      <td>CI / Keep-Alive</td>
+      <td class="old"><span class="no">Manual</span></td>
+      <td class="cur"><span class="yes">build-apk.yml + keep-alive.yml (12h)</span></td>
+      <td class="future"><span class="yes">+ release signing</span></td>
+    </tr>
+    <tr>
+      <td>Cloud费用</td>
+      <td class="old">Cloudflare free</td>
+      <td class="cur"><span class="yes">Supabase free tier</span></td>
+      <td class="future"><span class="yes">Free forever</span></td>
+    </tr>
+    <tr>
+      <td>Forever guarantee</td>
+      <td class="old"><span class="no">Tunnel dies</span></td>
+      <td class="cur"><span class="yes">12h keep-alive + permanent URL</span></td>
+      <td class="future"><span class="yes">Multi-cloud redundancy</span></td>
+    </tr>
+  </tbody>
+</table>
+</div>
+
+<div class="section-title">📊 संक्षेप —三大版本</div>
+<div class="table-wrap" style="margin-top:0">
+<table>
+  <thead>
+    <tr>
+      <th>มิติ</th>
+      <th class="col-old">old (v1.4.0)</th>
+      <th class="col-cur">current (v2.0.0)</th>
+      <th class="col-future">future (v2.1+)</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Termux依赖</td>
+      <td class="old"><span class="no">100% required</span></td>
+      <td class="cur"><span class="yes">0% — eliminated</span></td>
+      <td class="future"><span class="yes">0%</span></td>
+    </tr>
+    <tr>
+      <td>控制平面稳定度</td>
+      <td class="old"><span class="no">Tunnel URL changes</span></td>
+      <td class="cur"><span class="yes">Permanent permanent URL</span></td>
+      <td class="future"><span class="yes">Permanent + redundant</span></td>
+    </tr>
+    <tr>
+      <td>fastest path</td>
+      <td class="old"><span class="no">Polling (~seconds)</span></td>
+      <td class="cur"><span class="yes">WSS (~75ms)</span></td>
+      <td class="future"><span class="yes">WSS + streaming (~50ms)</span></td>
+    </tr>
+    <tr>
+      <td>self-management</td>
+      <td class="old"><span class="no">Manual</span></td>
+      <td class="cur"><span class="yes">Autonomous (permission-gated)</span></td>
+      <td class="future"><span class="yes">Fully autonomous</span></td>
+    </tr>
+    <tr>
+      <td>安全/permission gate</td>
+      <td class="old"><span class="no">None</span></td>
+      <td class="cur"><span class="yes">L3 + sensitive-app rules</span></td>
+      <td class="future"><span class="yes">Granular per-op policy</span></td>
+    </tr>
+    <tr>
+      <td>工具生态</td>
+      <td class="old"><span class="no">Standalone only</span></td>
+      <td class="cur"><span class="yes">MCP + Claude Code + Codex</span></td>
+      <td class="future"><span class="yes">+ Tasker + agent memory</span></td>
+    </tr>
+  </tbody>
+</table>
+</div>
+
+</body>
+</html>

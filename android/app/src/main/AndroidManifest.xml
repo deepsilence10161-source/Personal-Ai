@@ -95,5 +95,13 @@
                 <action android:name="dev.mab.bridge.INSTALL_RESULT" />
             </intent-filter>
         </receiver>
+
+        <receiver
+            android:name="dev.mab.bridge.TaskerReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="dev.mab.bridge.TASKER_COMMAND" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>
