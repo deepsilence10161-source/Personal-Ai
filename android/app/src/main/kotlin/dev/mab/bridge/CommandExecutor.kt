@@ -814,6 +814,7 @@ object CommandExecutor {
     private val streamLock = Any()
     @Volatile private var streamRunning = false
     private var streamThread: Thread? = null
+    @Volatile private var streamLastHash: Int? = null
 
     /** Realtime screen stream — device periodic capture + cloud cache push (near-live viewing). */
     private fun screenStream(ctx: Context, args: JSONObject): JSONObject {
@@ -823,11 +824,13 @@ object CommandExecutor {
                 streamRunning = false
                 streamThread?.interrupt()
                 streamThread = null
+                streamLastHash = null
                 return JSONObject().put("streaming", false).put("stopped", true)
             }
             if (streamRunning) return JSONObject().put("streaming", true).put("already", true)
             streamRunning = true
             val intervalMs = args.optLong("intervalMs", 2000L).coerceIn(500L, 10000L)
+            streamLastHash = null
             val t = Thread {
                 while (streamRunning) {
                     try {
@@ -836,7 +839,14 @@ object CommandExecutor {
                         if (shot == null) shot = ScreenCapture.grab(640, 50)
                         if (shot == null) shot = a11yOrNull()?.grabScreenshotA11y(640, 50)
                         if (shot != null) {
-                            NodeBridgeService.getInstance()?.pushScreenshotToCloud(shot)
+                            // v2.4: change-only push — skip identical frames (saves battery/bandwidth)
+                            val hash = shot.hashCode()
+                            synchronized(streamLock) {
+                                if (hash != streamLastHash) {
+                                    streamLastHash = hash
+                                    NodeBridgeService.getInstance()?.pushScreenshotToCloud(shot)
+                                }
+                            }
                         }
                     } catch (_: Exception) {
                     }
