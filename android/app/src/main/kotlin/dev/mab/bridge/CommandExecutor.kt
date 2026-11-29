@@ -210,6 +210,7 @@ object CommandExecutor {
             "wake" -> return wakeScreen(ctx)
             "toast" -> return showToast(ctx, args.optString("text"))
             "force-stop" -> return forceStop(args.optString("app"))
+            "uninstall" -> return uninstallApp(ctx, args.optString("app"))
             "storage-stats" -> return storageStats(ctx)
             "network-status" -> return networkStatus(ctx)
             "app-clear-data" -> return appClearData(ctx, args)
@@ -553,6 +554,24 @@ object CommandExecutor {
                 .put("output", out.take(200))
         } catch (e: Exception) {
             JSONObject().put("stopped", false).put("app", pkg).put("error", e.message ?: "")
+        }
+    }
+
+    private fun uninstallApp(ctx: Context, pkg: String): JSONObject {
+        if (pkg.isBlank()) return JSONObject().put("uninstalled", false).put("error", "app name आवश्यक है")
+        // Root path (reliable). Non-root fallback needs DELETE_PACKAGES (rarely granted).
+        return try {
+            val p = ProcessBuilder("su", "-c", "pm uninstall --user 0 \"$pkg\"")
+                .redirectErrorStream(true)
+                .start()
+            p.waitFor()
+            val out = p.inputStream.bufferedReader().readText().trim()
+            val ok = out.contains("Success") || out.contains("Uninstalled")
+            JSONObject().put("uninstalled", ok).put("app", pkg).put("via", "su")
+                .put("output", out.take(200))
+        } catch (e: Exception) {
+            JSONObject().put("uninstalled", false).put("app", pkg)
+                .put("error", "root unavailable — pm uninstall को root/DELETE_PACKAGES आवश्यक है")
         }
     }
 
