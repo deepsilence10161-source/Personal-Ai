@@ -388,6 +388,8 @@ class MabAccessibilityService : AccessibilityService() {
                 nodeText?.let { put("text", it.take(120)) }
                 nodeDesc?.let { put("desc", it.take(120)) }
                 nodeId?.let { put("id", it) }
+                node.className?.let { put("class", it.toString().substringAfterLast('.')) }
+                put("ref", elementRef(nodeText, nodeDesc, nodeId, node.className?.toString()))
                 put("clickable", node.isClickable)
                 put("editable", node.isEditable)
                 put("focused", node.isFocused)
@@ -423,6 +425,52 @@ class MabAccessibilityService : AccessibilityService() {
     }
 
     // ---- Element-targeted actions (accuracy: act on elements, not just coordinates) ----
+    /** Stable element identity: hash of role(class) + text + desc + id.
+     *  Agents use this to re-resolve an element after the UI changed, avoiding stale coordinates. */
+    fun elementRef(text: String?, desc: String?, id: String?, className: String?): String {
+        var hash = 2166136261
+        val sig = listOf(
+            className?.toString()?.substringAfterLast('.') ?: "",
+            text ?: "", desc ?: "", id ?: ""
+        ).joinToString("|")
+        for (c in sig) {
+            hash = hash xor c.code
+            hash = hash * 16777619
+        }
+        return (hash and 0xFFFFFFFFL).toString(16).padStart(8, "0")
+    }
+
+    /** Tap an element by its stable ref — re-resolves from the current tree (accurate even if UI shifted). */
+    fun tapByRef(ref: String): JSONObject {
+        val root = appRoot() ?: throw CommandExecutor.OpException("NOT_FOUND", "ref resolve के लिए root नहीं")
+        val target = findNodeByRef(root, ref, 0)
+            ?: throw CommandExecutor.OpException("NOT_FOUND", "ref=$ref न मिली — UI बदल गया हो सकता है")
+        val rect = Rect()
+        target.getBoundsInScreen(rect)
+        if (rect.isEmpty) throw CommandExecutor.OpException("NOT_FOUND", "ref=$ref bounds empty")
+        val x = (rect.left + rect.right) / 2
+        val y = (rect.top + rect.bottom) / 2
+        if (!gestureTap(x, y))
+            throw CommandExecutor.OpException("GESTURE_FAIL", "ref=$ref पर टैप नहीं हो सका")
+        return JSONObject().put("tapped", true).put("ref", ref).put("x", x).put("y", y)
+    }
+
+    private fun findNodeByRef(node: AccessibilityNodeInfo, ref: String, depth: Int): AccessibilityNodeInfo? {
+        if (node == null || depth > 40) return null
+        val nodeText = node.text?.toString()
+        val nodeDesc = node.contentDescription?.toString()
+        val nodeId = node.viewIdResourceName?.substringAfter('/')
+        if (elementRef(nodeText, nodeDesc, nodeId, node.className?.toString()) == ref) {
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            if (!rect.isEmpty) return node
+        }
+        for (i in 0 until node.childCount) {
+            findNodeByRef(node.getChild(i), ref, depth + 1)?.let { return it }
+        }
+        return null
+    }
+
     private fun findNode(
         text: String?, desc: String?, id: String?, className: String?, exact: Boolean,
     ): AccessibilityNodeInfo? {

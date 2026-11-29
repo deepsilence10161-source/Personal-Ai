@@ -340,6 +340,8 @@ object CommandExecutor {
             }
             "tap" -> JSONObject().put("done", a.gestureTap(coord(args, "x"), coord(args, "y")))
                 .put("foreground", a.getLastPackage())
+            "tap-ref" -> a.tapByRef(args.optString("ref", ""))
+                .put("foreground", a.getLastPackage())
             "long-press" -> JSONObject()
                 .put("done", a.gestureLongPress(coord(args, "x"), coord(args, "y"), args.optLong("durationMs", 600)))
                 .put("foreground", a.getLastPackage())
