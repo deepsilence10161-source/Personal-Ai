@@ -608,6 +608,28 @@ async function executeOp(
     return { pushed: true, width: args.width, height: args.height };
   }
 
+  // v2.4: UI fingerprint — cheap change-detection token (hash of screen signatures).
+  // Agent polls this instead of full screen reads to know if anything changed.
+  if (action === "screen-fingerprint") {
+    const scr = await executeOp("screen", { maxNodes: 300 });
+    const nodes: Array<Record<string, unknown>> = (scr.nodes as Array<Record<string, unknown>>) || [];
+    let hash = 2166136261 >>> 0; // FNV-1a
+    for (const n of nodes) {
+      const sig = `${String(n.text || "")}|${String(n.desc || "")}|${String(n.id || "")}|${String(n.class || "")}|${String(n.bounds || "")}`;
+      for (let i = 0; i < sig.length; i++) {
+        hash ^= sig.charCodeAt(i);
+        hash = Math.imul(hash, 16777619) >>> 0;
+      }
+    }
+    return {
+      fingerprint: hash.toString(16).padStart(8, "0"),
+      nodes: nodes.length,
+      foreground: typeof scr.foreground === "string" ? scr.foreground : "",
+      width: scr.width,
+      height: scr.height,
+    };
+  }
+
   const data = await dispatchToPhone(action, args, timeoutMs);
   if (typeof data?.foreground === "string" && data.foreground) {
     updateDeviceRow({ foreground_app: data.foreground, last_seen_at: new Date().toISOString() }).catch(() => {});
@@ -770,6 +792,7 @@ async function memoryOp(mode: "write" | "search" | "forget" | "stats", args: Rec
 const MCP_TOOLS = [
   { name: "mab_status", description: "क्लाउड रिले, फोन कनेक्शन, संस्करण, बैटरी, अनुमतियों व विराम अवस्था की पूरी स्थिति देखें।", inputSchema: { type: "object", properties: {} } },
   { name: "mab_screen", description: "वर्तमान स्क्रीन के UI तत्व (टेक्स्ट, bounds, id, clickable) पढ़ें।", inputSchema: { type: "object", properties: { maxNodes: { type: "number" } } } },
+  { name: "mab_screen_fingerprint", description: "UI fingerprint (hash) लें — cheap change-detection token. Poll करें để जानें कि स्क्रीन बदला या नहीं (full screen read से सौ गुना कम cost)।", inputSchema: { type: "object", properties: {} } },
   { name: "mab_screenshot", description: "वर्तमान स्क्रीन का JPEG स्क्रीनशॉट लें (बिना पॉपअप Accessibility या MediaProjection द्वारा)।", inputSchema: { type: "object", properties: { maxWidth: { type: "number" }, quality: { type: "number" } } } },
   { name: "mab_tap", description: "स्क्रीन पर (x,y) पर टैप करें।", inputSchema: { type: "object", required: ["x", "y"], properties: { x: { type: "number" }, y: { type: "number" } } } },
   { name: "mab_double_tap", description: "स्क्रीन पर (x,y) पर डबल-टैप करें।", inputSchema: { type: "object", required: ["x", "y"], properties: { x: { type: "number" }, y: { type: "number" } } } },
@@ -840,6 +863,7 @@ const MCP_TOOLS = [
 
 const TOOL_TO_OP: Record<string, string> = {
   mab_screen: "screen",
+  mab_screen_fingerprint: "screen-fingerprint",
   mab_tap: "tap",
   mab_double_tap: "double-tap",
   mab_long_press: "long-press",

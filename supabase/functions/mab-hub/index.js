@@ -537,6 +537,25 @@ async function executeOp(action, args = {}, confirmed = false) {
     await saveScreenshot(b64, Number(args.width || 0), Number(args.height || 0), String(args.via || "a11y"));
     return { pushed: true, width: args.width, height: args.height };
   }
+  if (action === "screen-fingerprint") {
+    const scr = await executeOp("screen", { maxNodes: 300 });
+    const nodes = scr.nodes || [];
+    let hash = 2166136261 >>> 0;
+    for (const n of nodes) {
+      const sig = `${String(n.text || "")}|${String(n.desc || "")}|${String(n.id || "")}|${String(n.class || "")}|${String(n.bounds || "")}`;
+      for (let i = 0; i < sig.length; i++) {
+        hash ^= sig.charCodeAt(i);
+        hash = Math.imul(hash, 16777619) >>> 0;
+      }
+    }
+    return {
+      fingerprint: hash.toString(16).padStart(8, "0"),
+      nodes: nodes.length,
+      foreground: typeof scr.foreground === "string" ? scr.foreground : "",
+      width: scr.width,
+      height: scr.height
+    };
+  }
   const data = await dispatchToPhone(action, args, timeoutMs);
   if (typeof data?.foreground === "string" && data.foreground) {
     updateDeviceRow({ foreground_app: data.foreground, last_seen_at: (/* @__PURE__ */ new Date()).toISOString() }).catch(() => {
@@ -684,6 +703,7 @@ async function memoryOp(mode, args) {
 const MCP_TOOLS = [
   { name: "mab_status", description: "\u0915\u094D\u0932\u093E\u0909\u0921 \u0930\u093F\u0932\u0947, \u092B\u094B\u0928 \u0915\u0928\u0947\u0915\u094D\u0936\u0928, \u0938\u0902\u0938\u094D\u0915\u0930\u0923, \u092C\u0948\u091F\u0930\u0940, \u0905\u0928\u0941\u092E\u0924\u093F\u092F\u094B\u0902 \u0935 \u0935\u093F\u0930\u093E\u092E \u0905\u0935\u0938\u094D\u0925\u093E \u0915\u0940 \u092A\u0942\u0930\u0940 \u0938\u094D\u0925\u093F\u0924\u093F \u0926\u0947\u0916\u0947\u0902\u0964", inputSchema: { type: "object", properties: {} } },
   { name: "mab_screen", description: "\u0935\u0930\u094D\u0924\u092E\u093E\u0928 \u0938\u094D\u0915\u094D\u0930\u0940\u0928 \u0915\u0947 UI \u0924\u0924\u094D\u0935 (\u091F\u0947\u0915\u094D\u0938\u094D\u091F, bounds, id, clickable) \u092A\u0922\u093C\u0947\u0902\u0964", inputSchema: { type: "object", properties: { maxNodes: { type: "number" } } } },
+  { name: "mab_screen_fingerprint", description: "UI fingerprint (hash) \u0932\u0947\u0902 \u2014 cheap change-detection token. Poll \u0915\u0930\u0947\u0902 \u0111\u1EC3 \u091C\u093E\u0928\u0947\u0902 \u0915\u093F \u0938\u094D\u0915\u094D\u0930\u0940\u0928 \u092C\u0926\u0932\u093E \u092F\u093E \u0928\u0939\u0940\u0902 (full screen read \u0938\u0947 \u0938\u094C \u0917\u0941\u0928\u093E \u0915\u092E cost)\u0964", inputSchema: { type: "object", properties: {} } },
   { name: "mab_screenshot", description: "\u0935\u0930\u094D\u0924\u092E\u093E\u0928 \u0938\u094D\u0915\u094D\u0930\u0940\u0928 \u0915\u093E JPEG \u0938\u094D\u0915\u094D\u0930\u0940\u0928\u0936\u0949\u091F \u0932\u0947\u0902 (\u092C\u093F\u0928\u093E \u092A\u0949\u092A\u0905\u092A Accessibility \u092F\u093E MediaProjection \u0926\u094D\u0935\u093E\u0930\u093E)\u0964", inputSchema: { type: "object", properties: { maxWidth: { type: "number" }, quality: { type: "number" } } } },
   { name: "mab_tap", description: "\u0938\u094D\u0915\u094D\u0930\u0940\u0928 \u092A\u0930 (x,y) \u092A\u0930 \u091F\u0948\u092A \u0915\u0930\u0947\u0902\u0964", inputSchema: { type: "object", required: ["x", "y"], properties: { x: { type: "number" }, y: { type: "number" } } } },
   { name: "mab_double_tap", description: "\u0938\u094D\u0915\u094D\u0930\u0940\u0928 \u092A\u0930 (x,y) \u092A\u0930 \u0921\u092C\u0932-\u091F\u0948\u092A \u0915\u0930\u0947\u0902\u0964", inputSchema: { type: "object", required: ["x", "y"], properties: { x: { type: "number" }, y: { type: "number" } } } },
@@ -753,6 +773,7 @@ const MCP_TOOLS = [
 ];
 const TOOL_TO_OP = {
   mab_screen: "screen",
+  mab_screen_fingerprint: "screen-fingerprint",
   mab_tap: "tap",
   mab_double_tap: "double-tap",
   mab_long_press: "long-press",
