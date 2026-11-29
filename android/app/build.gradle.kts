@@ -14,7 +14,7 @@ android {
     compileSdk = 34
 
     signingConfigs {
-        create("mabFixed") {
+        create("mabFixed").apply {
             storeFile(mabKeystore)
             storePassword(mabStorePass)
             keyAlias(mabKeyAlias)
