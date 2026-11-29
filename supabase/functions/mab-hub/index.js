@@ -205,6 +205,7 @@ async function pruneStale() {
     dbRest(`mab_confirmations?expires_at=lt.${encodeURIComponent(nowIso)}`, { method: "DELETE" })
   ]);
 }
+const lastScreenByDev = /* @__PURE__ */ new Map();
 async function saveScreenshot(data, width, height, via) {
   await dbRest("mab_screen_cache", {
     method: "POST",
@@ -556,6 +557,35 @@ async function executeOp(action, args = {}, confirmed = false) {
       height: scr.height
     };
   }
+  if (action === "screen-diff") {
+    const scr = await executeOp("screen", { maxNodes: 300 });
+    const nodes = scr.nodes || [];
+    const devKey = "default";
+    const prev = lastScreenByDev.get(devKey) || /* @__PURE__ */ new Map();
+    const cur = /* @__PURE__ */ new Map();
+    const added = [];
+    const changed = [];
+    for (const n of nodes) {
+      const key = `${String(n.text || "")}|${String(n.id || "")}|${String(n.class || "")}`;
+      cur.set(key, n);
+      const p = prev.get(key);
+      if (!p) added.push(n);
+      else if (String(p.bounds || "") !== String(n.bounds || "") || String(p.text || "") !== String(n.text || ""))
+        changed.push(n);
+    }
+    const removed = [];
+    for (const [k, v] of prev) if (!cur.has(k)) removed.push(v);
+    lastScreenByDev.set(devKey, cur);
+    return {
+      added: added.length,
+      removed: removed.length,
+      changed: changed.length,
+      addedEls: added.slice(0, 20),
+      changedEls: changed.slice(0, 20),
+      removedNames: removed.slice(0, 20).map((r) => String(r.text || r.id || "")).filter(Boolean),
+      nodes: nodes.length
+    };
+  }
   const data = await dispatchToPhone(action, args, timeoutMs);
   if (typeof data?.foreground === "string" && data.foreground) {
     updateDeviceRow({ foreground_app: data.foreground, last_seen_at: (/* @__PURE__ */ new Date()).toISOString() }).catch(() => {
@@ -771,6 +801,7 @@ const MCP_TOOLS = [
   { name: "mab_status", description: "\u0915\u094D\u0932\u093E\u0909\u0921 \u0930\u093F\u0932\u0947, \u092B\u094B\u0928 \u0915\u0928\u0947\u0915\u094D\u0936\u0928, \u0938\u0902\u0938\u094D\u0915\u0930\u0923, \u092C\u0948\u091F\u0930\u0940, \u0905\u0928\u0941\u092E\u0924\u093F\u092F\u094B\u0902 \u0935 \u0935\u093F\u0930\u093E\u092E \u0905\u0935\u0938\u094D\u0925\u093E \u0915\u0940 \u092A\u0942\u0930\u0940 \u0938\u094D\u0925\u093F\u0924\u093F \u0926\u0947\u0916\u0947\u0902\u0964", inputSchema: { type: "object", properties: {} } },
   { name: "mab_screen", description: "\u0935\u0930\u094D\u0924\u092E\u093E\u0928 \u0938\u094D\u0915\u094D\u0930\u0940\u0928 \u0915\u0947 UI \u0924\u0924\u094D\u0935 (\u091F\u0947\u0915\u094D\u0938\u094D\u091F, bounds, id, clickable) \u092A\u0922\u093C\u0947\u0902\u0964", inputSchema: { type: "object", properties: { maxNodes: { type: "number" } } } },
   { name: "mab_screen_fingerprint", description: "UI fingerprint (hash) \u0932\u0947\u0902 \u2014 cheap change-detection token. Poll \u0915\u0930\u0947\u0902 \u0111\u1EC3 \u091C\u093E\u0928\u0947\u0902 \u0915\u093F \u0938\u094D\u0915\u094D\u0930\u0940\u0928 \u092C\u0926\u0932\u093E \u092F\u093E \u0928\u0939\u0940\u0902 (full screen read \u0938\u0947 \u0938\u094C \u0917\u0941\u0928\u093E \u0915\u092E cost)\u0964", inputSchema: { type: "object", properties: {} } },
+  { name: "mab_screen_diff", description: "\u0938\u094D\u0915\u094D\u0930\u0940\u0928-\u0921\u093F\u092B\u093C\u094D\u092B\u093C \u2014 \u092A\u093F\u091B\u0932\u0947 \u0938\u094D\u0915\u094D\u0930\u0940\u0928 \u0938\u0947 compare \u0915\u0930\u0947\u0902 \u0914\u0930 \u0915\u0947\u0935\u0932 changed/added/removed elements return \u0915\u0930\u0947\u0902 (full re-read \u0915\u0947 \u092C\u091C\u093E\u092F diff-based observation)\u0964", inputSchema: { type: "object", properties: {} } },
   { name: "mab_screenshot", description: "\u0935\u0930\u094D\u0924\u092E\u093E\u0928 \u0938\u094D\u0915\u094D\u0930\u0940\u0928 \u0915\u093E JPEG \u0938\u094D\u0915\u094D\u0930\u0940\u0928\u0936\u0949\u091F \u0932\u0947\u0902 (\u092C\u093F\u0928\u093E \u092A\u0949\u092A\u0905\u092A Accessibility \u092F\u093E MediaProjection \u0926\u094D\u0935\u093E\u0930\u093E)\u0964", inputSchema: { type: "object", properties: { maxWidth: { type: "number" }, quality: { type: "number" } } } },
   { name: "mab_tap", description: "\u0938\u094D\u0915\u094D\u0930\u0940\u0928 \u092A\u0930 (x,y) \u092A\u0930 \u091F\u0948\u092A \u0915\u0930\u0947\u0902\u0964", inputSchema: { type: "object", required: ["x", "y"], properties: { x: { type: "number" }, y: { type: "number" } } } },
   { name: "mab_tap_ref", description: "element \u0915\u094B find se lewa hua stable ref \u092A\u0930 \u091F\u0948\u092A \u0915\u0930\u0947\u0902 \u2014 UI \u092C\u0926\u0932\u0928\u0947 \u092A\u0930 \u092D\u0940 accurate re-resolve (coordinates stale \u0939\u094B\u0928\u0947 \u0938\u0947 \u092C\u091A\u093E\u0924\u093E \u0939\u0948)\u0964", inputSchema: { type: "object", required: ["ref"], properties: { ref: { type: "string" } } } },
@@ -825,6 +856,7 @@ const MCP_TOOLS = [
   { name: "mab_swipe_element", description: "element \u0938\u0947 \u0936\u0941\u0930\u0942 \u0939\u094B\u0915\u0930 direction \u092E\u0947\u0902 swipe \u0915\u0930\u0947\u0902 (scroll/drag)\u0964", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" }, direction: { type: "string" }, distance: { type: "number" }, durationMs: { type: "number" } } } },
   { name: "mab_double_tap_element", description: "specific element \u092A\u0930 double-tap \u0915\u0930\u0947\u0902\u0964", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" } } } },
   { name: "mab_find_all_elements", description: "all matching elements \u0915\u0940 \u0938\u0942\u091A\u0940 (batch, coordinates + attributes) \u2014 plusieurs element \u090F\u0915 \u0938\u093E\u0925 \u0922\u0942\u0902\u0922\u0947\u0902\u0964", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" }, max: { type: "number" } } } },
+  { name: "mab_gesture_sequence", description: "Macro replay \u2014 \u090F\u0915 op \u092E\u0947\u0902 nhi\u1EC1u gesture/key step \u091A\u0932\u093E\u090F\u0901 (tap, swipe, longpress, doubletap, key, wait)\u0964 Complex flows \u090F\u0915 round-trip \u092E\u0947\u0902\u0964", inputSchema: { type: "object", required: ["steps"], properties: { steps: { type: "array" } } } },
   { name: "mab_script", description: "Advanced conditional script \u2014 steps: op, wait, if (condition), expect (assertion), set (variable), repeat (loop with do block)\u0964 args \u092E\u0947\u0902 ${var} substitution \u0936\u093E\u092E\u093F\u0932 \u0939\u0948\u0964", inputSchema: { type: "object", required: ["steps"], properties: { steps: { type: "array" }, vars: { type: "object" } } } },
   // Lifecycle, OTA Self-Update, APK Install, Pause/Resume/Restart (L3 Permission Gated)
   { name: "mab_self_update", description: "MAB Bridge APK \u0915\u094B GitHub \u0928\u0935\u0940\u0928\u0924\u092E \u0930\u093F\u0932\u0940\u091C\u093C (\u092F\u093E \u0926\u093F\u090F \u0917\u090F URL) \u0938\u0947 \u0938\u094D\u0935\u0924\u0903 \u0921\u093E\u0909\u0928\u0932\u094B\u0921 \u0935 \u0938\u093E\u0907\u0932\u0947\u0902\u091F \u0905\u092A\u0921\u0947\u091F \u0915\u0930\u0947\u0902 (L3 \u2014 \u0909\u092A\u092F\u094B\u0917\u0915\u0930\u094D\u0924\u093E \u0915\u0940 \u0905\u0928\u0941\u092E\u0924\u093F \u0906\u0935\u0936\u094D\u092F\u0915)\u0964", inputSchema: { type: "object", properties: { url: { type: "string" }, sha256: { type: "string" } } } },
@@ -844,6 +876,7 @@ const MCP_TOOLS = [
 const TOOL_TO_OP = {
   mab_screen: "screen",
   mab_screen_fingerprint: "screen-fingerprint",
+  mab_screen_diff: "screen-diff",
   mab_tap: "tap",
   mab_tap_ref: "tap-ref",
   mab_double_tap: "double-tap",
@@ -895,6 +928,7 @@ const TOOL_TO_OP = {
   mab_swipe_element: "swipe-element",
   mab_double_tap_element: "double-tap-element",
   mab_find_all_elements: "find-all-elements",
+  mab_gesture_sequence: "gesture-sequence",
   mab_self_update: "self-update",
   mab_install_apk: "install-apk",
   mab_force_stop: "force-stop",

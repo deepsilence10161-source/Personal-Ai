@@ -189,8 +189,16 @@ class MabAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun displayWidth(): Int = windowMetrics().first
-    fun displayHeight(): Int = windowMetrics().second
+    // v2.4 speed: display metrics are essentially static — cache to avoid a system-service call on every snapshot
+    @Volatile private var cachedMetrics: Pair<Int, Int>? = null
+    fun displayWidth(): Int {
+        val m = cachedMetrics ?: windowMetrics().also { cachedMetrics = it }
+        return m.first
+    }
+    fun displayHeight(): Int {
+        val m = cachedMetrics ?: windowMetrics().also { cachedMetrics = it }
+        return m.second
+    }
 
     fun gestureTap(x: Int, y: Int): Boolean =
         strokeSync(Path().apply { moveTo(x.toFloat(), y.toFloat()) }, 60L)
@@ -206,6 +214,50 @@ class MabAccessibilityService : AccessibilityService() {
             },
             ms
         )
+
+    /** v2.4 advanced: replay a macro sequence of gestures/keys in one op.
+     *  steps: [{type:tap,x,y}, {type:swipe,x1,y1,x2,y2,ms}, {type:longpress,x,y,ms}, {type:key,key}, {type:wait,ms}] */
+    fun gestureSequence(steps: JSONArray): JSONObject {
+        val results = JSONArray()
+        for (i in 0 until steps.length()) {
+            val s = steps.optJSONObject(i) ?: continue
+            val type = s.optString("type", "")
+            val entry = JSONObject().put("step", i).put("type", type)
+            val ok = when (type) {
+                "tap" -> gestureTap(s.optInt("x"), s.optInt("y"))
+                "longpress" -> gestureLongPress(s.optInt("x"), s.optInt("y"), s.optLong("ms", 600L))
+                "swipe" -> gestureSwipe(
+                    s.optInt("x1"), s.optInt("y1"), s.optInt("x2"), s.optInt("y2"),
+                    s.optLong("ms", 300L)
+                )
+                "doubletap" -> gestureDoubleTap(s.optInt("x"), s.optInt("y"))
+                "key" -> {
+                    val k = s.optString("key", "")
+                    entry.put("key", k)
+                    when (k) {
+                        "back" -> globalBack()
+                        "home" -> globalHome()
+                        "recents" -> globalRecents()
+                        "notifications" -> globalNotifications()
+                        else -> false
+                    }
+                }
+                "wait" -> {
+                    try { Thread.sleep(s.optLong("ms", 200L)) } catch (_: Exception) {}
+                    true
+                }
+                else -> false
+            }
+            entry.put("ok", ok)
+            if (!ok) entry.put("error", "step $i ($type) failed")
+            results.put(entry)
+            if (!ok) {
+                // stop on first failure (macro integrity)
+                return JSONObject().put("done", false).put("failedAt", i).put("results", results)
+            }
+        }
+        return JSONObject().put("done", true).put("steps", steps.length()).put("results", results)
+    }
 
     fun gestureDoubleTap(x: Int, y: Int): Boolean {
         if (!gestureTap(x, y)) return false

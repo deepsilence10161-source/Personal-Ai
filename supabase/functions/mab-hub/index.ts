@@ -233,6 +233,9 @@ async function pruneStale() {
 }
 
 // ---- Screenshot Cache (for instant live-screen viewing) ----
+
+// v2.4: in-memory last-screen element map per device, for screen-diff observation
+const lastScreenByDev = new Map<string, Map<string, Record<string, unknown>>>();
 async function saveScreenshot(data: string, width: number, height: number, via: string) {
   await dbRest("mab_screen_cache", {
     method: "POST",
@@ -630,6 +633,38 @@ async function executeOp(
     };
   }
 
+  // v2.4: screen-diff — diff-based observation. Returns only added/removed/changed
+  // elements vs the last screen read, so agent loops skip full re-snapshots.
+  if (action === "screen-diff") {
+    const scr = await executeOp("screen", { maxNodes: 300 });
+    const nodes: Array<Record<string, unknown>> = (scr.nodes as Array<Record<string, unknown>>) || [];
+    const devKey = "default";
+    const prev = lastScreenByDev.get(devKey) || new Map<string, Record<string, unknown>>();
+    const cur = new Map<string, Record<string, unknown>>();
+    const added: Array<Record<string, unknown>> = [];
+    const changed: Array<Record<string, unknown>> = [];
+    for (const n of nodes) {
+      const key = `${String(n.text || "")}|${String(n.id || "")}|${String(n.class || "")}`;
+      cur.set(key, n);
+      const p = prev.get(key);
+      if (!p) added.push(n);
+      else if (String(p.bounds || "") !== String(n.bounds || "") || String(p.text || "") !== String(n.text || ""))
+        changed.push(n);
+    }
+    const removed: Array<Record<string, unknown>> = [];
+    for (const [k, v] of prev) if (!cur.has(k)) removed.push(v);
+    lastScreenByDev.set(devKey, cur);
+    return {
+      added: added.length,
+      removed: removed.length,
+      changed: changed.length,
+      addedEls: added.slice(0, 20),
+      changedEls: changed.slice(0, 20),
+      removedNames: removed.slice(0, 20).map((r) => String(r.text || r.id || "")).filter(Boolean),
+      nodes: nodes.length,
+    };
+  }
+
   const data = await dispatchToPhone(action, args, timeoutMs);
   if (typeof data?.foreground === "string" && data.foreground) {
     updateDeviceRow({ foreground_app: data.foreground, last_seen_at: new Date().toISOString() }).catch(() => {});
@@ -856,6 +891,7 @@ const MCP_TOOLS = [
   { name: "mab_status", description: "क्लाउड रिले, फोन कनेक्शन, संस्करण, बैटरी, अनुमतियों व विराम अवस्था की पूरी स्थिति देखें।", inputSchema: { type: "object", properties: {} } },
   { name: "mab_screen", description: "वर्तमान स्क्रीन के UI तत्व (टेक्स्ट, bounds, id, clickable) पढ़ें।", inputSchema: { type: "object", properties: { maxNodes: { type: "number" } } } },
   { name: "mab_screen_fingerprint", description: "UI fingerprint (hash) लें — cheap change-detection token. Poll करें để जानें कि स्क्रीन बदला या नहीं (full screen read से सौ गुना कम cost)।", inputSchema: { type: "object", properties: {} } },
+  { name: "mab_screen_diff", description: "स्क्रीन-डिफ़्फ़ — पिछले स्क्रीन से compare करें और केवल changed/added/removed elements return करें (full re-read के बजाय diff-based observation)।", inputSchema: { type: "object", properties: {} } },
   { name: "mab_screenshot", description: "वर्तमान स्क्रीन का JPEG स्क्रीनशॉट लें (बिना पॉपअप Accessibility या MediaProjection द्वारा)।", inputSchema: { type: "object", properties: { maxWidth: { type: "number" }, quality: { type: "number" } } } },
   { name: "mab_tap", description: "स्क्रीन पर (x,y) पर टैप करें।", inputSchema: { type: "object", required: ["x", "y"], properties: { x: { type: "number" }, y: { type: "number" } } } },
   { name: "mab_tap_ref", description: "element को find se lewa hua stable ref पर टैप करें — UI बदलने पर भी accurate re-resolve (coordinates stale होने से बचाता है)।", inputSchema: { type: "object", required: ["ref"], properties: { ref: { type: "string" } } } },
@@ -910,6 +946,7 @@ const MCP_TOOLS = [
   { name: "mab_swipe_element", description: "element से शुरू होकर direction में swipe करें (scroll/drag)।", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" }, direction: { type: "string" }, distance: { type: "number" }, durationMs: { type: "number" } } } },
   { name: "mab_double_tap_element", description: "specific element पर double-tap करें।", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" } } } },
   { name: "mab_find_all_elements", description: "all matching elements की सूची (batch, coordinates + attributes) — plusieurs element एक साथ ढूंढें।", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" }, max: { type: "number" } } } },
+  { name: "mab_gesture_sequence", description: "Macro replay — एक op में nhiều gesture/key step चलाएँ (tap, swipe, longpress, doubletap, key, wait)। Complex flows एक round-trip में।", inputSchema: { type: "object", required: ["steps"], properties: { steps: { type: "array" } } } },
   { name: "mab_script", description: "Advanced conditional script — steps: op, wait, if (condition), expect (assertion), set (variable), repeat (loop with do block)। args में \${var} substitution शामिल है।", inputSchema: { type: "object", required: ["steps"], properties: { steps: { type: "array" }, vars: { type: "object" } } } },
   // Lifecycle, OTA Self-Update, APK Install, Pause/Resume/Restart (L3 Permission Gated)
   { name: "mab_self_update", description: "MAB Bridge APK को GitHub नवीनतम रिलीज़ (या दिए गए URL) से स्वतः डाउनलोड व साइलेंट अपडेट करें (L3 — उपयोगकर्ता की अनुमति आवश्यक)।", inputSchema: { type: "object", properties: { url: { type: "string" }, sha256: { type: "string" } } } },
@@ -930,6 +967,7 @@ const MCP_TOOLS = [
 const TOOL_TO_OP: Record<string, string> = {
   mab_screen: "screen",
   mab_screen_fingerprint: "screen-fingerprint",
+  mab_screen_diff: "screen-diff",
   mab_tap: "tap",
   mab_tap_ref: "tap-ref",
   mab_double_tap: "double-tap",
@@ -981,6 +1019,7 @@ const TOOL_TO_OP: Record<string, string> = {
   mab_swipe_element: "swipe-element",
   mab_double_tap_element: "double-tap-element",
   mab_find_all_elements: "find-all-elements",
+  mab_gesture_sequence: "gesture-sequence",
   mab_self_update: "self-update",
   mab_install_apk: "install-apk",
   mab_force_stop: "force-stop",
