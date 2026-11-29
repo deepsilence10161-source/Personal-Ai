@@ -91,6 +91,81 @@ object CommandExecutor {
         return JSONObject().put("undone", backs).put("requested", n)
     }
 
+    /** v2.3: trigger MediaProjection consent dialog on the device (one tap by user). */
+    private fun captureEnable(ctx: Context): JSONObject {
+        return try {
+            MainActivity.requestCapture()
+            JSONObject().put("ok", true).put("requested", true)
+                .put("note", "MediaProjection अनुमति dialog दबाएँ — एक बार की जांच")
+        } catch (e: Exception) {
+            JSONObject().put("ok", false).put("error", e.message)
+        }
+    }
+
+    /** v2.3: persistent capture session status. */
+    private fun captureStatus(): JSONObject = JSONObject()
+        .put("active", ScreenCapture.isActive())
+        .put("lastError", ScreenCapture.getLastError())
+        .put("cached", ScreenCapture.latestJson() != null)
+
+    /** v2.3: key events — back/home/recents/enter/volume. */
+    private fun keyEvent(ctx: Context, args: JSONObject): JSONObject {
+        val key = args.optString("key").lowercase()
+        val a = a11y()
+        return when (key) {
+            "back" -> JSONObject().put("ok", a.globalBack()).put("key", "back")
+            "home" -> JSONObject().put("ok", a.globalHome()).put("key", "home")
+            "recents" -> JSONObject().put("ok", a.globalRecents()).put("key", "recents")
+            "notifications" -> JSONObject().put("ok", a.globalNotifications()).put("key", "notifications")
+            "enter" -> JSONObject().put("ok", a.dispatchKey(android.view.KeyEvent.KEYCODE_ENTER)).put("key", "enter")
+            "volume-up" -> JSONObject().put("ok", a.dispatchKey(android.view.KeyEvent.KEYCODE_VOLUME_UP)).put("key", "volume-up")
+            "volume-down" -> JSONObject().put("ok", a.dispatchKey(android.view.KeyEvent.KEYCODE_VOLUME_DOWN)).put("key", "volume-down")
+            else -> throw OpException("VALIDATION", "key: back|home|recents|enter|volume-up|volume-down")
+        }
+    }
+
+    /** v2.3: swipe from an element center in a direction. */
+    private fun swipeElement(
+        text: String?, desc: String?, id: String?, className: String?, exact: Boolean,
+        direction: String, distance: Int, durationMs: Long,
+    ): JSONObject {
+        val info = a11y().elementInfo(text, desc, id, className, exact)
+            ?: throw OpException("NOT_FOUND", "ويچھا element नहीं मिल सका")
+        val x = info.optInt("x")
+        val y = info.optInt("y")
+        val a = a11y()
+        val dist = if (distance > 0) distance else (a.displayHeight() / 3).coerceAtLeast(120)
+        val (x2, y2) = when (direction.lowercase()) {
+            "down" -> x to y + dist
+            "up" -> x to y - dist
+            "right" -> x + dist to y
+            "left" -> x - dist to y
+            else -> throw OpException("VALIDATION", "direction: up|down|left|right")
+        }
+        val ok = a.gestureSwipe(x, y, x2, y2, durationMs)
+        return JSONObject().put("ok", ok).put("from", JSONObject().put("x", x).put("y", y))
+            .put("to", JSONObject().put("x", x2).put("y", y2))
+    }
+
+    /** v2.3: double tap on an element. */
+    private fun doubleTapElement(
+        text: String?, desc: String?, id: String?, className: String?, exact: Boolean,
+    ): JSONObject {
+        val info = a11y().elementInfo(text, desc, id, className, exact)
+            ?: throw OpException("NOT_FOUND", "ويچھا element नहीं मिल सका")
+        val x = info.optInt("x")
+        val y = info.optInt("y")
+        val ok = a11y().gestureDoubleTap(x, y)
+        return JSONObject().put("ok", ok).put("x", x).put("y", y).put("tapped", ok)
+    }
+
+    /** v2.3: list all matching elements (batch). */
+    private fun findAllElements(
+        text: String?, desc: String?, id: String?, className: String?, exact: Boolean, max: Int,
+    ): JSONObject {
+        return a11y().findAll(text, desc, id, className, exact, max.coerceIn(1, 100))
+    }
+
     private fun err(code: String, msg: String): JSONObject =
         JSONObject().put("ok", false)
             .put("error", JSONObject().put("code", code).put("message", msg))
@@ -175,6 +250,39 @@ object CommandExecutor {
             "screen-stream" -> return screenStream(ctx, args)
             "action-history" -> return actionHistory()
             "action-undo" -> return actionUndo(args.optInt("steps", 1))
+            "capture-enable" -> return captureEnable(ctx)
+            "capture-status" -> return captureStatus()
+            "key-event" -> return keyEvent(ctx, args)
+            "swipe" -> return a11y().gestureSwipe(
+                args.optInt("x1"), args.optInt("y1"),
+                args.optInt("x2"), args.optInt("y2"),
+                args.optLong("durationMs", 300L),
+            )
+            "swipe-element" -> return swipeElement(
+                args.optString("text").ifBlank { null },
+                args.optString("desc").ifBlank { null },
+                args.optString("id").ifBlank { null },
+                args.optString("class").ifBlank { null },
+                args.optBoolean("exact", false),
+                args.optString("direction", "down"),
+                args.optInt("distance", 0),
+                args.optLong("durationMs", 300L),
+            )
+            "double-tap-element" -> return doubleTapElement(
+                args.optString("text").ifBlank { null },
+                args.optString("desc").ifBlank { null },
+                args.optString("id").ifBlank { null },
+                args.optString("class").ifBlank { null },
+                args.optBoolean("exact", false),
+            )
+            "find-all-elements" -> return findAllElements(
+                args.optString("text").ifBlank { null },
+                args.optString("desc").ifBlank { null },
+                args.optString("id").ifBlank { null },
+                args.optString("class").ifBlank { null },
+                args.optBoolean("exact", false),
+                args.optInt("max", 20),
+            )
             "install-apk" -> return installApk(ctx, args)
             "self-update" -> {
                 val u = args.optString("url").ifBlank { CloudDefaults.DEFAULT_APK_URL }
@@ -182,17 +290,23 @@ object CommandExecutor {
             }
         }
 
-        // स्क्रीनशॉट: पहले MediaProjection (यदि सक्रिय हो), अन्यथा Android 11+ Accessibility बिना-पॉपअप स्क्रीनशॉट!
+        // स्क्रीनशॉट: पहले cached MediaProjection frame (instant), फिर fresh capture, अन्यथा a11y!
         if (op == "screenshot") {
             val maxW = args.optInt("maxWidth", 720)
             val qual = args.optInt("quality", 55)
             var via: String
             var result: JSONObject
-            val grabbed = ScreenCapture.grab(maxW, qual)
-            if (grabbed != null) {
-                result = grabbed
-                via = "mediaProjection"
-            } else {
+            // Fast path: persistent MediaProjection cache — zero capture latency
+            ScreenCapture.latestJson()?.let { cached ->
+                result = cached
+                via = "mediaProjection-cache"
+            }
+            if (result.optString("via").isBlank()) {
+                val grabbed = ScreenCapture.grab(maxW, qual)
+                if (grabbed != null) {
+                    result = grabbed
+                    via = "mediaProjection"
+                } else {
                 val a = a11y()
                 result = a.grabScreenshotA11y(maxW, qual)
                     ?: throw OpException(
@@ -200,6 +314,7 @@ object CommandExecutor {
                         "स्क्रीनशॉट उपलब्ध नहीं हो सका — सुनिश्चित करें Accessibility चालू है (या Android 10 से पुराने फोन पर स्क्रीन कैप्चर अनुमति दें)"
                     )
                 via = "a11y"
+            }
             }
             // Live Screen Viewer — क्लाउड कैश में ताज़ा स्क्रीनशॉट डालें (zero round-trip viewing)
             NodeBridgeService.getInstance()?.pushScreenshotToCloud(result)
@@ -706,8 +821,10 @@ object CommandExecutor {
             val t = Thread {
                 while (streamRunning) {
                     try {
-                        val a = a11yOrNull()
-                        val shot = a?.grabScreenshotA11y(640, 50) ?: ScreenCapture.grab(640, 50)
+                        // Fast path: cached MediaProjection frame (instant, zero capture cost)
+                        var shot = ScreenCapture.latestJson(intervalMs + 1500)
+                        if (shot == null) shot = ScreenCapture.grab(640, 50)
+                        if (shot == null) shot = a11yOrNull()?.grabScreenshotA11y(640, 50)
                         if (shot != null) {
                             NodeBridgeService.getInstance()?.pushScreenshotToCloud(shot)
                         }

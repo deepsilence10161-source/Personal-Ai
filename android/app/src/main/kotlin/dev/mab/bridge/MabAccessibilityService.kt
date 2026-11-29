@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.util.Base64
 import android.util.Pair
 import android.view.Display
+import android.view.KeyEvent
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -416,6 +417,67 @@ class MabAccessibilityService : AccessibilityService() {
             dfsNode(node.getChild(i), text, desc, id, className, exact, depth + 1)?.let { return it }
         }
         return null
+    }
+
+    /** Batch variant — collect ALL matching nodes (up to max). */
+    fun findAll(
+        text: String?, desc: String?, id: String?, className: String?, exact: Boolean, max: Int,
+    ): JSONObject {
+        val root = appRoot()
+        val out = JSONArray()
+        val limit = max.coerceIn(1, 100)
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 40 || out.length() >= limit) return
+            val nodeText = node.text?.toString()
+            val nodeDesc = node.contentDescription?.toString()
+            val nodeId = node.viewIdResourceName?.substringAfter('/')
+            val nodeClass = node.className?.toString()?.substringAfterLast('.')
+            val matchText = text != null && nodeText != null &&
+                (if (exact) nodeText.equals(text, true) else nodeText.contains(text, true))
+            val matchDesc = desc != null && nodeDesc != null &&
+                (if (exact) nodeDesc.equals(desc, true) else nodeDesc.contains(desc, true))
+            val matchId = id != null && nodeId != null && nodeId.contains(id, true)
+            val matchClass = className != null && nodeClass != null && nodeClass.contains(className, true)
+            if ((matchText || matchDesc || matchId || matchClass)) {
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+                if (!rect.isEmpty) {
+                    val o = JSONObject()
+                    o.put("x", (rect.left + rect.right) / 2)
+                    o.put("y", (rect.top + rect.bottom) / 2)
+                    o.put("bounds", "[${rect.left},${rect.top}][${rect.right},${rect.bottom}]")
+                    nodeText?.let { o.put("text", if (node.isPassword) "•••" else it.take(120)) }
+                    nodeDesc?.let { o.put("desc", it.take(120)) }
+                    nodeId?.let { o.put("id", it) }
+                    nodeClass?.let { o.put("class", it) }
+                    o.put("clickable", node.isClickable)
+                    o.put("editable", node.isEditable)
+                    out.put(o)
+                }
+            }
+            for (i in 0 until node.childCount) {
+                walk(node.getChild(i), depth + 1)
+            }
+        }
+        walk(root, 0)
+        return JSONObject().put("count", out.length()).put("items", out)
+    }
+
+    /** Dispatch a raw key event (enter/volume etc). */
+    fun dispatchKey(keyCode: Int): Boolean {
+        val event = KeyEvent.Builder()
+            .setKeyCode(keyCode)
+            .setAction(KeyEvent.ACTION_DOWN)
+            .build()
+        val sent = dispatchKeyEvent(event)
+        if (sent) {
+            val up = KeyEvent.Builder()
+                .setKeyCode(keyCode)
+                .setAction(KeyEvent.ACTION_UP)
+                .build()
+            dispatchKeyEvent(up)
+        }
+        return sent
     }
 
     fun elementInfo(text: String?, desc: String?, id: String?, className: String?, exact: Boolean): JSONObject? {

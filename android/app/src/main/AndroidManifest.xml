@@ -55,6 +55,11 @@
         </service>
 
         <service
+            android:name="dev.mab.bridge.MediaProjectionService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+
+        <service
             android:label="@string/app_name"
             android:name="dev.mab.bridge.MabAccessibilityService"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"

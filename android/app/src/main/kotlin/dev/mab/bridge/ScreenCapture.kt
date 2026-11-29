@@ -14,26 +14,36 @@ import android.util.Base64
 import android.util.DisplayMetrics
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
-import java.nio.ByteBuffer
 
+/**
+ * Persistent MediaProjection capture with an in-memory latest-frame cache.
+ *
+ * Speed design: the background capture loop continuously encodes the screen into a
+ * small JPEG JSON and keeps only the latest one. `grab()` / `latestJson()` then
+ * return the cached frame instantly — zero capture/encode latency on the op path.
+ * Falls back to one-shot ImageReader acquisition, then to a11y (slow) at the caller.
+ */
 object ScreenCapture {
-    @Volatile
-    private var projection: MediaProjection? = null
-    @Volatile
-    private var reader: ImageReader? = null
-    @Volatile
-    private var display: VirtualDisplay? = null
-    @Volatile
-    private var width = 0
-    @Volatile
-    private var height = 0
-    @Volatile
-    private var lastError: String = ""
+    @Volatile private var projection: MediaProjection? = null
+    @Volatile private var reader: ImageReader? = null
+    @Volatile private var display: VirtualDisplay? = null
+    @Volatile private var width = 0
+    @Volatile private var height = 0
+    @Volatile private var lastError: String = ""
+    @Volatile private var active = false
+
+    @Volatile private var latestJson: JSONObject? = null
+    @Volatile private var latestTs = 0L
+    @Volatile private var captureThread: Thread? = null
+
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     fun getLastError(): String = lastError
     fun setLastError(e: String) { lastError = e }
+    fun isActive(): Boolean = active
 
-    fun onGrant(resultCode: Int, data: Intent, ctx: Context): Boolean {
+    /** Start a persistent capture session (called by MediaProjectionService). */
+    fun startPersistent(ctx: Context, resultCode: Int, data: Intent): Boolean {
         stop()
         lastError = ""
         val mgr = ctx.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
@@ -47,50 +57,109 @@ object ScreenCapture {
             proj.registerCallback(
                 object : MediaProjection.Callback() {
                     override fun onStop() {
-                        ScreenCapture.stop()
+                        // Session ended (revoked/screen-off) — stop loop; caller falls back to a11y
+                        active = false
                         Status.post(ctx.getString(R.string.status_capture_stopped))
                     }
                 },
-                Handler(Looper.getMainLooper())
+                mainHandler
             )
+            val svc = NodeBridgeService.getInstance()
+            val dm: DisplayMetrics = svc?.resources?.displayMetrics
+                ?: ctx.resources.displayMetrics
+            if (!rebuild(proj, dm.widthPixels, dm.heightPixels, dm.densityDpi)) {
+                lastError = "VirtualDisplay creation failed"
+                return false
+            }
+            active = true
+            startLoop()
             true
         } catch (e: Exception) {
             lastError = "${e.javaClass.simpleName}: ${e.message ?: "unknown"}"
-            Status.post("getMediaProjection त्रुटि: $lastError")
+            Status.post("MediaProjection त्रुटि: $lastError")
             false
         }
     }
 
+    /** Legacy one-shot grant path (MainActivity compat) — converts to persistent session. */
+    fun onGrant(resultCode: Int, data: Intent, ctx: Context): Boolean =
+        startPersistent(ctx, resultCode, data)
+
+    private fun startLoop() {
+        synchronized(this) {
+            if (captureThread?.isAlive == true) return
+            val t = Thread {
+                while (active) {
+                    try {
+                        val proj = projection ?: break
+                        val svc = NodeBridgeService.getInstance()
+                        val dm: DisplayMetrics = svc?.resources?.displayMetrics
+                            ?: (NodeBridgeService.getInstance()?.resources?.displayMetrics)
+                        val w = dm?.widthPixels ?: 0
+                        val h = dm?.heightPixels ?: 0
+                        if (w > 0 && h > 0 && (w != width || h != height)) {
+                            rebuild(proj, w, h, dm!!.densityDpi)
+                        }
+                        val r = reader ?: continue
+                        val img = try { r.acquireLatestImage() } catch (_: Exception) { null }
+                        if (img != null) {
+                            try {
+                                val out = jpegFromImage(img, 720, 55)
+                                synchronized(this) {
+                                    latestJson = out
+                                    latestTs = System.currentTimeMillis()
+                                }
+                            } catch (_: Exception) {
+                            } finally {
+                                try { img.close() } catch (_: Exception) {}
+                            }
+                        }
+                        try { Thread.sleep(150) } catch (_: Exception) {}
+                    } catch (_: Exception) {
+                        try { Thread.sleep(200) } catch (_: Exception) {}
+                    }
+                }
+            }
+            t.isDaemon = true
+            captureThread = t
+            t.start()
+        }
+    }
+
+    /** Instant path: return the cached frame if it is fresh (< 1500ms old). */
+    fun latestJson(maxAgeMs: Long = 1500): JSONObject? {
+        val j = latestJson ?: return null
+        if (System.currentTimeMillis() - latestTs > maxAgeMs) return null
+        return j
+    }
+
     fun grab(maxWidth: Int, quality: Int): JSONObject? {
-        val svc = NodeBridgeService.getInstance() ?: return null
+        // 1) Instant: cached frame
+        latestJson()?.let { return it }
+        // 2) One-shot fresh acquisition
         val proj = projection ?: return null
-        val dm = svc.resources.displayMetrics
+        val svc = NodeBridgeService.getInstance()
+        val dm = svc?.resources?.displayMetrics ?: return null
         val w = dm.widthPixels
         val h = dm.heightPixels
-        for (attempt in 0..1) {
-            if (reader == null || display == null || width != w || height != h) {
-                if (!rebuild(proj, w, h, dm.densityDpi)) return null
-            }
-            val r = reader ?: return null
-            val image = try {
-                r.acquireLatestImage()
-            } catch (_: Exception) {
-                null
-            }
-            val img = image ?: run {
-                try { Thread.sleep(160) } catch (_: Exception) {}
-                try { r.acquireLatestImage() } catch (_: Exception) { null }
-            }
-            if (img != null) {
-                val out = jpegFromImage(img, maxWidth, quality)
-                try { img.close() } catch (_: Exception) {}
-                return out
-            }
-            if (attempt == 0) {
-                try { rebuild(proj, w, h, dm.densityDpi) } catch (_: Exception) {}
-            }
+        if (reader == null || display == null || width != w || height != h) {
+            if (!rebuild(proj, w, h, dm.densityDpi)) return null
         }
-        return null
+        val r = reader ?: return null
+        val image = try { r.acquireLatestImage() } catch (_: Exception) { null }
+        if (image == null) return null
+        return try {
+            val out = jpegFromImage(image, maxWidth, quality)
+            synchronized(this) {
+                latestJson = out
+                latestTs = System.currentTimeMillis()
+            }
+            out
+        } catch (_: Exception) {
+            null
+        } finally {
+            try { image.close() } catch (_: Exception) {}
+        }
     }
 
     private fun jpegFromImage(image: Image, maxWidth: Int, quality: Int): JSONObject {
@@ -145,7 +214,7 @@ object ScreenCapture {
             reader = r
             val d = proj.createVirtualDisplay(
                 "mab-capture", w, h, dpi, 16, r.surface, null,
-                Handler(Looper.getMainLooper())
+                mainHandler
             )
             display = d
             if (d == null) Status.post("VirtualDisplay: null (FGS mediaProjection-type जाँचें)")
@@ -158,12 +227,17 @@ object ScreenCapture {
 
     fun stop() {
         synchronized(this) {
+            active = false
+            try { captureThread?.interrupt() } catch (_: Exception) {}
+            captureThread = null
             try { display?.release() } catch (_: Exception) {}
             try { reader?.close() } catch (_: Exception) {}
             try { projection?.stop() } catch (_: Exception) {}
             display = null
             reader = null
             projection = null
+            latestJson = null
+            latestTs = 0
         }
     }
 }

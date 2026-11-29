@@ -29,6 +29,35 @@ class MainActivity : Activity() {
     private val fmt = SimpleDateFormat("HH:mm:ss", Locale.US)
     private val uiHandler = Handler(Looper.getMainLooper())
 
+    /** Requested by the `capture-enable` hub op — launch consent on next resume. */
+    @Volatile
+    var pendingCapture = false
+        private set
+
+    fun launchCapture(): Boolean {
+        return try {
+            val mgr = getSystemService(MediaProjectionManager::class.java)
+            startActivityForResult(mgr.createScreenCaptureIntent(), RC_CAPTURE)
+            true
+        } catch (e: Exception) {
+            toast("MediaProjection उपलब्ध नहीं: ${e.message}")
+            false
+        }
+    }
+
+    companion object {
+        @Volatile private var instance: MainActivity? = null
+        fun current(): MainActivity? = instance
+        fun requestCapture() {
+            val a = instance
+            if (a != null && !a.isFinishing) {
+                a.launchCapture()
+            } else {
+                instance?.pendingCapture = true
+            }
+        }
+    }
+
     private val checklistRefresher = object : Runnable {
         override fun run() {
             refreshChecklist()
@@ -39,6 +68,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        instance = this
         SettingsRepository.init(applicationContext)
 
         tvStatus = findViewById(R.id.tvStatus)
@@ -136,6 +166,10 @@ class MainActivity : Activity() {
         uiHandler.removeCallbacks(checklistRefresher)
         uiHandler.postDelayed(checklistRefresher, 2000L)
         NodeBridgeService.getInstance()?.syncWithHubAsync()
+        if (pendingCapture) {
+            pendingCapture = false
+            launchCapture()
+        }
     }
 
     override fun onPause() {
@@ -230,18 +264,23 @@ class MainActivity : Activity() {
     }
 
     private fun finishCaptureGrant(resultCode: Int, data: Intent) {
-        if (ScreenCapture.onGrant(resultCode, data, applicationContext)) {
-            NodeBridgeService.getInstance()?.upgradeToProjectionType()
+        // Persistent MediaProjection service owns the session (fast screenshots)
+        val svcIntent = Intent(this, MediaProjectionService::class.java)
+            .setAction(MediaProjectionService.ACTION_START)
+            .putExtra(MediaProjectionService.EXTRA_RESULT_CODE, resultCode)
+            .putExtra(MediaProjectionService.EXTRA_DATA, data)
+        try {
+            startService(svcIntent)
             toast(getString(R.string.toast_capture_ok))
-            return
+        } catch (e: Exception) {
+            Status.post("MediaProjection सेवा शुरू न हो सकी: ${e.message}")
         }
-        val err = ScreenCapture.getLastError().ifBlank { "अज्ञात त्रुटि" }
-        Status.post("कैप्चर विफल: $err")
     }
 
     override fun onDestroy() {
         uiHandler.removeCallbacks(checklistRefresher)
         Status.setListener(null)
+        instance = null
         super.onDestroy()
     }
 

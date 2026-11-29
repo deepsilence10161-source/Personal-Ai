@@ -20,6 +20,7 @@
     <string name="notif_text">क्लाउड रिले सक्रिय — Panic Stop उपलब्ध</string>
     <string name="notif_title">MAB Bridge v2.0 (शून्य-Termux)</string>
     <string name="status_capture_stopped">वैकल्पिक MediaProjection बंद (Accessibility स्क्रीनशॉट चालू है)</string>
+    <string name="status_capture_active">MediaProjection चालू — त्वरित स्क्रीनशॉट</string>
     <string name="status_connected">✓ क्लाउड रिले से जुड़े (शून्य-Termux • 24×7)</string>
     <string name="status_connecting">क्लाउड रिले से जुड़ रहे हैं…</string>
     <string name="status_idle">प्रारंभ हो रहा है…</string>
