@@ -214,7 +214,10 @@ object CommandExecutor {
         val path = args.optString("path")
         if (url.isBlank() && path.isBlank()) throw OpException("VALIDATION", "install-apk: url या path आवश्यक")
         return try {
-            val pi = ctx.getSystemService("packageinstaller") as PackageInstaller
+            val pi = ctx.getSystemService(PackageInstaller::class.java) ?: run {
+                return JSONObject().put("status", "error")
+                    .put("error", "PackageInstaller service unavailable")
+            }
             val params = PackageInstaller.SessionParams(
                 2 // PackageInstaller.SessionParams.FLAG_INSTALL_REPLACE_EXISTING
             )
