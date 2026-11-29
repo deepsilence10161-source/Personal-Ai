@@ -333,6 +333,36 @@ class MabAccessibilityService : AccessibilityService() {
         }
     }
 
+    /** v2.4: Wait until the UI stops changing (event-driven settle).
+     *  Polls snapshots; returns as soon as two consecutive snapshots match —
+     *  replaces fixed sleeps in scripts, faster and reliable on animated screens. */
+    fun settle(maxWaitMs: Long): JSONObject {
+        invalidateTree()
+        val start = System.currentTimeMillis()
+        val deadline = start + maxWaitMs.coerceIn(200L, 10_000L)
+        var prevSig: String? = null
+        var polls = 0
+        while (System.currentTimeMillis() < deadline) {
+            val snap = snapshot(200)
+            val nodes = snap.optJSONArray("nodes")
+            val cnt = nodes?.length() ?: 0
+            // cheap signature: node count + first/last node text hash
+            val first = nodes?.optJSONObject(0)?.optString("text", "") ?: ""
+            val last = nodes?.optJSONObject(nodes.length() - 1)?.optString("text", "") ?: ""
+            val sig = "$cnt|$first|$last"
+            polls++
+            if (prevSig != null && sig == prevSig && polls >= 2) {
+                return JSONObject().put("settled", true).put("polls", polls)
+                    .put("elapsedMs", System.currentTimeMillis() - start)
+                    .put("nodes", cnt)
+            }
+            prevSig = sig
+            try { Thread.sleep(120) } catch (_: Exception) {}
+        }
+        return JSONObject().put("settled", false).put("polls", polls)
+            .put("elapsedMs", System.currentTimeMillis() - start)
+    }
+
     private fun dfsFast(node: AccessibilityNodeInfo, arr: JSONArray, max: Int, depth: Int) {
         if (arr.length() >= max || depth > 40) return
         // Skip invisible subtrees — the biggest traversal win on busy screens

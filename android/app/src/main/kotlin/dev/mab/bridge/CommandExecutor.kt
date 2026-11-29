@@ -257,6 +257,7 @@ object CommandExecutor {
             )
             "screen-stream" -> return screenStream(ctx, args)
             "action-history" -> return actionHistory()
+            "settle" -> return a11y().settle(args.optLong("maxWaitMs", 3000L))
             "action-undo" -> return actionUndo(args.optInt("steps", 1))
             "capture-enable" -> return captureEnable(ctx)
             "capture-status" -> return captureStatus()
