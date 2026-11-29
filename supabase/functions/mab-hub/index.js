@@ -613,52 +613,119 @@ async function handleMultiAction(args) {
 }
 async function handleScript(args) {
   const steps = args.steps;
-  if (!Array.isArray(steps) || steps.length < 1 || steps.length > 20) {
-    throw new HubError(400, "VALIDATION", "script steps \u092E\u0947\u0902 1 \u0938\u0947 20 \u0915\u094D\u0930\u093F\u092F\u0924\u0947\u0902 \u0939\u094B\u0928\u0940 \u091A\u093E\u0939\u093F\u090F");
+  if (!Array.isArray(steps) || steps.length < 1 || steps.length > 50) {
+    throw new HubError(400, "VALIDATION", "script steps \u092E\u0947\u0902 1 \u0938\u0947 50 \u0915\u094D\u0930\u093F\u092F\u0924\u0947\u0902 \u0939\u094B\u0928\u0940 \u091A\u093E\u0939\u093F\u090F");
   }
+  const vars = { ...args.vars || {} };
   const results = [];
-  for (let i = 0; i < steps.length; i++) {
-    const st = steps[i];
-    const label = st.label ? String(st.label) : `step${i + 1}`;
-    try {
-      const wait = st.wait;
-      if (wait) {
-        const found = await executeOp("wait-for-text", {
-          text: wait.text ?? void 0,
-          desc: wait.desc ?? void 0,
-          timeoutMs: wait.timeoutMs ?? 8e3
-        });
-        results.push({ step: label, type: "wait", ok: found.found === true });
-        if (found.found !== true && st.onMissing === "stop") break;
-        continue;
-      }
-      const cond = st.if;
-      if (cond) {
-        const f = await executeOp("find", {
-          text: cond.text ?? void 0,
-          desc: cond.desc ?? void 0,
-          maxResults: 1
-        });
-        const found = (f.matches || []).length > 0;
-        if (!found) {
-          results.push({ step: label, type: "condition", ok: false, skipped: true });
+  async function runSteps(list, depth) {
+    if (depth > 6) throw new HubError(400, "VALIDATION", "loops \u0915\u094B 6 \u0938\u0947 \u0905\u0927\u093F\u0915 levels \u092A\u0930 \u091A\u0922\u093C\u093E\u092F\u093E \u0928\u0939\u0940\u0902 \u091C\u093E \u0938\u0915\u0924\u093E");
+    let executed2 = 0;
+    let failed = false;
+    for (let i = 0; i < list.length; i++) {
+      const st = list[i];
+      const label = st.label ? String(st.label) : `step${i + 1}`;
+      try {
+        if (st.repeat) {
+          const count = Number(st.repeat) > 0 ? Number(st.repeat) : 1;
+          const block = st.do || [];
+          for (let r = 0; r < count; r++) {
+            const sub = await runSteps(block, depth + 1);
+            executed2 += sub.executed;
+            if (sub.failed && st.onError !== "continue") {
+              failed = true;
+              break;
+            }
+          }
+          results.push({ step: label, type: "repeat", ok: !failed, iterations: count });
+          if (failed && st.onError !== "continue") break;
           continue;
         }
+        if (st.set) {
+          const name = String(st.set);
+          vars[name] = st.value ?? "";
+          results.push({ step: label, type: "set", ok: true, var: name, value: vars[name] });
+          executed2++;
+          continue;
+        }
+        const expect = st.expect;
+        if (expect) {
+          const f = await executeOp("find", {
+            text: expect.text ?? void 0,
+            desc: expect.desc ?? void 0,
+            maxResults: 1
+          });
+          const found = (f.matches || []).length > 0;
+          results.push({ step: label, type: "expect", ok: found, expected: expect });
+          executed2++;
+          if (!found && st.onMissing === "stop") {
+            failed = true;
+            break;
+          }
+          if (!found) continue;
+        }
+        const wait = st.wait;
+        if (wait) {
+          const found = await executeOp("wait-for-text", {
+            text: wait.text ?? void 0,
+            desc: wait.desc ?? void 0,
+            timeoutMs: wait.timeoutMs ?? 8e3
+          });
+          results.push({ step: label, type: "wait", ok: found.found === true });
+          executed2++;
+          if (found.found !== true && st.onMissing === "stop") {
+            failed = true;
+            break;
+          }
+          continue;
+        }
+        const cond = st.if;
+        if (cond) {
+          const f = await executeOp("find", {
+            text: cond.text ?? void 0,
+            desc: cond.desc ?? void 0,
+            maxResults: 1
+          });
+          const found = (f.matches || []).length > 0;
+          if (!found) {
+            results.push({ step: label, type: "condition", ok: false, skipped: true });
+            executed2++;
+            continue;
+          }
+        }
+        const rawArgs = st.args || {};
+        const resolvedArgs = {};
+        for (const k of Object.keys(rawArgs)) {
+          resolvedArgs[k] = substituteVars(rawArgs[k], vars);
+        }
+        const data = await executeOp(String(st.op), resolvedArgs);
+        results.push({ step: label, op: st.op, ok: true, data });
+        executed2++;
+      } catch (e) {
+        const he = e instanceof HubError ? e : new HubError(500, "ERROR", String(e?.message || e));
+        results.push({
+          step: label,
+          op: st.op,
+          ok: false,
+          error: { code: he.code, message: he.message, ...he.data ? { data: he.data } : {} }
+        });
+        executed2++;
+        if (st.onError !== "continue") {
+          failed = true;
+          break;
+        }
       }
-      const data = await executeOp(String(st.op), st.args || {});
-      results.push({ step: label, op: st.op, ok: true, data });
-    } catch (e) {
-      const he = e instanceof HubError ? e : new HubError(500, "ERROR", String(e?.message || e));
-      results.push({
-        step: label,
-        op: st.op,
-        ok: false,
-        error: { code: he.code, message: he.message, ...he.data ? { data: he.data } : {} }
-      });
-      if (st.onError !== "continue") break;
     }
+    return { executed: executed2, failed };
   }
-  return { executed: results.length, results };
+  function substituteVars(val, vars2) {
+    if (typeof val === "string") {
+      return val.replace(/\$\{([^}]+)\}/g, (_, k) => String(vars2[k] ?? ""));
+    }
+    return val;
+  }
+  const { executed } = await runSteps(steps, 0);
+  return { executed, results, vars };
 }
 async function memoryOp(mode, args) {
   if (mode === "write") {
@@ -756,7 +823,7 @@ const MCP_TOOLS = [
   { name: "mab_swipe_element", description: "element \u0938\u0947 \u0936\u0941\u0930\u0942 \u0939\u094B\u0915\u0930 direction \u092E\u0947\u0902 swipe \u0915\u0930\u0947\u0902 (scroll/drag)\u0964", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" }, direction: { type: "string" }, distance: { type: "number" }, durationMs: { type: "number" } } } },
   { name: "mab_double_tap_element", description: "specific element \u092A\u0930 double-tap \u0915\u0930\u0947\u0902\u0964", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" } } } },
   { name: "mab_find_all_elements", description: "all matching elements \u0915\u0940 \u0938\u0942\u091A\u0940 (batch, coordinates + attributes) \u2014 plusieurs element \u090F\u0915 \u0938\u093E\u0925 \u0922\u0942\u0902\u0922\u0947\u0902\u0964", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" }, max: { type: "number" } } } },
-  { name: "mab_script", description: "Conditional multi-step script \u091A\u0932\u093E\u090F\u0901 \u2014 steps \u092E\u0947\u0902 op, wait (text\u51FA\u73B0), if (condition) \u0936\u093E\u092E\u093F\u0932 \u0939\u094B \u0938\u0915\u0924\u0947 \u0939\u0948\u0902 (advanced tools with condition)\u3002", inputSchema: { type: "object", required: ["steps"], properties: { steps: { type: "array" } } } },
+  { name: "mab_script", description: "Advanced conditional script \u2014 steps: op, wait, if (condition), expect (assertion), set (variable), repeat (loop with do block)\u0964 args \u092E\u0947\u0902 ${var} substitution \u0936\u093E\u092E\u093F\u0932 \u0939\u0948\u0964", inputSchema: { type: "object", required: ["steps"], properties: { steps: { type: "array" }, vars: { type: "object" } } } },
   // Lifecycle, OTA Self-Update, APK Install, Pause/Resume/Restart (L3 Permission Gated)
   { name: "mab_self_update", description: "MAB Bridge APK \u0915\u094B GitHub \u0928\u0935\u0940\u0928\u0924\u092E \u0930\u093F\u0932\u0940\u091C\u093C (\u092F\u093E \u0926\u093F\u090F \u0917\u090F URL) \u0938\u0947 \u0938\u094D\u0935\u0924\u0903 \u0921\u093E\u0909\u0928\u0932\u094B\u0921 \u0935 \u0938\u093E\u0907\u0932\u0947\u0902\u091F \u0905\u092A\u0921\u0947\u091F \u0915\u0930\u0947\u0902 (L3 \u2014 \u0909\u092A\u092F\u094B\u0917\u0915\u0930\u094D\u0924\u093E \u0915\u0940 \u0905\u0928\u0941\u092E\u0924\u093F \u0906\u0935\u0936\u094D\u092F\u0915)\u0964", inputSchema: { type: "object", properties: { url: { type: "string" }, sha256: { type: "string" } } } },
   { name: "mab_install_apk", description: "\u0915\u093F\u0938\u0940 \u092D\u0940 APK \u0915\u094B URL \u0938\u0947 \u0921\u093E\u0909\u0928\u0932\u094B\u0921 \u0915\u0930 \u092B\u094B\u0928 \u092A\u0930 \u0907\u0902\u0938\u094D\u091F\u0949\u0932 \u0915\u0930\u0947\u0902 (L3 \u2014 \u0909\u092A\u092F\u094B\u0917\u0915\u0930\u094D\u0924\u093E \u0915\u0940 \u0905\u0928\u0941\u092E\u0924\u093F \u0906\u0935\u0936\u094D\u092F\u0915)\u0964", inputSchema: { type: "object", required: ["url"], properties: { url: { type: "string" }, sha256: { type: "string" } } } },

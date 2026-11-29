@@ -694,54 +694,117 @@ async function handleMultiAction(args: Record<string, unknown>) {
 // ---- Conditional Script Engine (advanced tools with conditions) ----
 async function handleScript(args: Record<string, unknown>) {
   const steps = args.steps as Array<Record<string, unknown>>;
-  if (!Array.isArray(steps) || steps.length < 1 || steps.length > 20) {
-    throw new HubError(400, "VALIDATION", "script steps में 1 से 20 क्रियतें होनी चाहिए");
+  if (!Array.isArray(steps) || steps.length < 1 || steps.length > 50) {
+    throw new HubError(400, "VALIDATION", "script steps में 1 से 50 क्रियतें होनी चाहिए");
   }
+  const vars: Record<string, unknown> = { ...((args.vars as Record<string, unknown>) || {}) };
   const results: Array<Record<string, unknown>> = [];
-  for (let i = 0; i < steps.length; i++) {
-    const st = steps[i];
-    const label = st.label ? String(st.label) : `step${i + 1}`;
-    try {
-      // wait step: wait for text/desc to appear before continuing
-      const wait = st.wait as { text?: string; desc?: string; timeoutMs?: number } | undefined;
-      if (wait) {
-        const found = await executeOp("wait-for-text", {
-          text: wait.text ?? undefined,
-          desc: wait.desc ?? undefined,
-          timeoutMs: wait.timeoutMs ?? 8000,
-        });
-        results.push({ step: label, type: "wait", ok: found.found === true });
-        if (found.found !== true && st.onMissing === "stop") break;
-        continue;
-      }
-      // conditional step: if.text/desc present → skip unless element found
-      const cond = st.if as { text?: string; desc?: string } | undefined;
-      if (cond) {
-        const f = await executeOp("find", {
-          text: cond.text ?? undefined,
-          desc: cond.desc ?? undefined,
-          maxResults: 1,
-        });
-        const found = ((f.matches as Array<Record<string, unknown>>) || []).length > 0;
-        if (!found) {
-          results.push({ step: label, type: "condition", ok: false, skipped: true });
+
+  // Run a list of steps. Supports loops via repeat steps.
+  async function runSteps(list: Array<Record<string, unknown>>, depth: number): Promise<{ executed: number; failed: boolean }> {
+    if (depth > 6) throw new HubError(400, "VALIDATION", "loops को 6 से अधिक levels पर चढ़ाया नहीं जा सकता");
+    let executed = 0;
+    let failed = false;
+    for (let i = 0; i < list.length; i++) {
+      const st = list[i];
+      const label = st.label ? String(st.label) : `step${i + 1}`;
+      try {
+        // repeat step: repeat the following N steps (count or until condition)
+        if (st.repeat) {
+          const count = Number(st.repeat) > 0 ? Number(st.repeat) : 1;
+          const block = (st.do as Array<Record<string, unknown>>) || [];
+          for (let r = 0; r < count; r++) {
+            const sub = await runSteps(block, depth + 1);
+            executed += sub.executed;
+            if (sub.failed && st.onError !== "continue") { failed = true; break; }
+          }
+          results.push({ step: label, type: "repeat", ok: !failed, iterations: count });
+          if (failed && st.onError !== "continue") break;
           continue;
         }
+        // set variable
+        if (st.set) {
+          const name = String(st.set);
+          vars[name] = st.value ?? "";
+          results.push({ step: label, type: "set", ok: true, var: name, value: vars[name] });
+          executed++;
+          continue;
+        }
+        // expect assertion: fail if text/desc not present
+        const expect = st.expect as { text?: string; desc?: string } | undefined;
+        if (expect) {
+          const f = await executeOp("find", {
+            text: expect.text ?? undefined,
+            desc: expect.desc ?? undefined,
+            maxResults: 1,
+          });
+          const found = ((f.matches as Array<Record<string, unknown>>) || []).length > 0;
+          results.push({ step: label, type: "expect", ok: found, expected: expect });
+          executed++;
+          if (!found && st.onMissing === "stop") { failed = true; break; }
+          if (!found) continue;
+        }
+        // wait step: wait for text/desc to appear before continuing
+        const wait = st.wait as { text?: string; desc?: string; timeoutMs?: number } | undefined;
+        if (wait) {
+          const found = await executeOp("wait-for-text", {
+            text: wait.text ?? undefined,
+            desc: wait.desc ?? undefined,
+            timeoutMs: wait.timeoutMs ?? 8000,
+          });
+          results.push({ step: label, type: "wait", ok: found.found === true });
+          executed++;
+          if (found.found !== true && st.onMissing === "stop") { failed = true; break; }
+          continue;
+        }
+        // conditional step: if.text/desc present → skip unless element found
+        const cond = st.if as { text?: string; desc?: string } | undefined;
+        if (cond) {
+          const f = await executeOp("find", {
+            text: cond.text ?? undefined,
+            desc: cond.desc ?? undefined,
+            maxResults: 1,
+          });
+          const found = ((f.matches as Array<Record<string, unknown>>) || []).length > 0;
+          if (!found) {
+            results.push({ step: label, type: "condition", ok: false, skipped: true });
+            executed++;
+            continue;
+          }
+        }
+        // substitute ${var} in args
+        const rawArgs = (st.args as Record<string, unknown>) || {};
+        const resolvedArgs: Record<string, unknown> = {};
+        for (const k of Object.keys(rawArgs)) {
+          resolvedArgs[k] = substituteVars(rawArgs[k], vars);
+        }
+        const data = await executeOp(String(st.op), resolvedArgs);
+        results.push({ step: label, op: st.op, ok: true, data });
+        executed++;
+      } catch (e) {
+        const he = e instanceof HubError ? e : new HubError(500, "ERROR", String((e as Error)?.message || e));
+        results.push({
+          step: label,
+          op: st.op,
+          ok: false,
+          error: { code: he.code, message: he.message, ...(he.data ? { data: he.data } : {}) },
+        });
+        executed++;
+        if (st.onError !== "continue") { failed = true; break; }
       }
-      const data = await executeOp(String(st.op), (st.args as Record<string, unknown>) || {});
-      results.push({ step: label, op: st.op, ok: true, data });
-    } catch (e) {
-      const he = e instanceof HubError ? e : new HubError(500, "ERROR", String((e as Error)?.message || e));
-      results.push({
-        step: label,
-        op: st.op,
-        ok: false,
-        error: { code: he.code, message: he.message, ...(he.data ? { data: he.data } : {}) },
-      });
-      if (st.onError !== "continue") break;
     }
+    return { executed, failed };
   }
-  return { executed: results.length, results };
+
+  function substituteVars(val: unknown, vars: Record<string, unknown>): unknown {
+    if (typeof val === "string") {
+      return val.replace(/\$\{([^}]+)\}/g, (_, k) => String(vars[k] ?? ""));
+    }
+    return val;
+  }
+
+  const { executed } = await runSteps(steps, 0);
+  return { executed, results, vars };
 }
 
 // ---- Cloud Memory Helpers (Durable across all sessions) ----
@@ -845,7 +908,7 @@ const MCP_TOOLS = [
   { name: "mab_swipe_element", description: "element से शुरू होकर direction में swipe करें (scroll/drag)।", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" }, direction: { type: "string" }, distance: { type: "number" }, durationMs: { type: "number" } } } },
   { name: "mab_double_tap_element", description: "specific element पर double-tap करें।", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" } } } },
   { name: "mab_find_all_elements", description: "all matching elements की सूची (batch, coordinates + attributes) — plusieurs element एक साथ ढूंढें।", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" }, max: { type: "number" } } } },
-  { name: "mab_script", description: "Conditional multi-step script चलाएँ — steps में op, wait (text出现), if (condition) शामिल हो सकते हैं (advanced tools with condition)。", inputSchema: { type: "object", required: ["steps"], properties: { steps: { type: "array" } } } },
+  { name: "mab_script", description: "Advanced conditional script — steps: op, wait, if (condition), expect (assertion), set (variable), repeat (loop with do block)। args में \${var} substitution शामिल है।", inputSchema: { type: "object", required: ["steps"], properties: { steps: { type: "array" }, vars: { type: "object" } } } },
   // Lifecycle, OTA Self-Update, APK Install, Pause/Resume/Restart (L3 Permission Gated)
   { name: "mab_self_update", description: "MAB Bridge APK को GitHub नवीनतम रिलीज़ (या दिए गए URL) से स्वतः डाउनलोड व साइलेंट अपडेट करें (L3 — उपयोगकर्ता की अनुमति आवश्यक)।", inputSchema: { type: "object", properties: { url: { type: "string" }, sha256: { type: "string" } } } },
   { name: "mab_install_apk", description: "किसी भी APK को URL से डाउनलोड कर फोन पर इंस्टॉल करें (L3 — उपयोगकर्ता की अनुमति आवश्यक)।", inputSchema: { type: "object", required: ["url"], properties: { url: { type: "string" }, sha256: { type: "string" } } } },
