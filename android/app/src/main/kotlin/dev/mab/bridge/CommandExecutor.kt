@@ -548,7 +548,7 @@ object CommandExecutor {
             .put("type", netType)
             .put("connected", caps != null)
             .put("hasInternet", caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true)
-            .put("metered", caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_METERED) == true)
+            .put("metered", caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) != true)
             .put("bandwidthKbps", -1)
             .put("note", "ग्राम/KB एक्रोनियम सीमा Metkazy — bandwidth requires API 31+ + permission")
     }
@@ -558,14 +558,25 @@ object CommandExecutor {
         if (!APP_RE.matches(pkg)) throw OpException("VALIDATION", "app package-name अमान्य")
         val pm = ctx.packageManager
         return try {
-            val info = pm.getPackageInfo(pkg, 0)
-            pm.deleteApplicationCacheFiles(pkg, null)
-            val dir = ctx.getDir("app_clear", Context.MODE_PRIVATE)
-            dir.listFiles()?.forEach { it.delete() }
+            // deleteApplicationCacheFiles is a hidden system API (signature|system permission).
+            // Try via reflection; ordinary apps will get SecurityException — report honestly.
+            var cleared = false
+            var note = "reflection attempted"
+            try {
+                val observerClass = Class.forName("android.content.pm.IPackageDataObserver")
+                val m = pm.javaClass.getMethod("deleteApplicationCacheFiles", String::class.java, observerClass)
+                m.invoke(pm, pkg, null)
+                cleared = true
+                note = "cache delete requested via system API"
+            } catch (se: SecurityException) {
+                note = "इस ऐप के cache हटाने के लिए सिस्टम permission आवश्यक — ऐपอินफो सेक्शन में manual clear करें"
+            } catch (e2: Exception) {
+                note = "system API unavailable: " + (e2.message ?: "")
+            }
             JSONObject()
-                .put("cleared", true)
+                .put("cleared", cleared)
                 .put("app", pkg)
-                .put("note", "cache files deleted; app data reset may need manual Settings action")
+                .put("note", note)
         } catch (e: Exception) {
             JSONObject().put("cleared", false).put("app", pkg).put("error", e.message ?: "")
         }
