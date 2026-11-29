@@ -92,13 +92,12 @@ object ScreenCapture {
                 while (active) {
                     try {
                         val proj = projection ?: break
-                        val svc = NodeBridgeService.getInstance()
-                        val dm: DisplayMetrics = svc?.resources?.displayMetrics
-                            ?: (NodeBridgeService.getInstance()?.resources?.displayMetrics)
-                        val w = dm?.widthPixels ?: 0
-                        val h = dm?.heightPixels ?: 0
+                        val svc = NodeBridgeService.getInstance() ?: continue
+                        val dm: DisplayMetrics = svc.resources.displayMetrics
+                        val w = dm.widthPixels
+                        val h = dm.heightPixels
                         if (w > 0 && h > 0 && (w != width || h != height)) {
-                            rebuild(proj, w, h, dm!!.densityDpi)
+                            rebuild(proj, w, h, dm.densityDpi)
                         }
                         val r = reader ?: continue
                         val img = try { r.acquireLatestImage() } catch (_: Exception) { null }
