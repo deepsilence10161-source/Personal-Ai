@@ -14,11 +14,17 @@ android {
     compileSdk = 34
 
     signingConfigs {
-        create("mabFixed").apply {
-            storeFile(mabKeystore)
-            storePassword(mabStorePass)
-            keyAlias(mabKeyAlias)
-            keyPassword(mabStorePass)
+        getByName("debug").apply {
+            storeFile = mabKeystore
+            storePassword = mabStorePass
+            keyAlias = mabKeyAlias
+            keyPassword = mabStorePass
+        }
+        getByName("release").apply {
+            storeFile = mabKeystore
+            storePassword = mabStorePass
+            keyAlias = mabKeyAlias
+            keyPassword = mabStorePass
         }
     }
 
@@ -32,11 +38,11 @@ android {
 
     buildTypes {
         getByName("debug") {
-            signingConfig = signingConfigs.getByName("mabFixed")
+            signingConfig = signingConfigs.getByName("debug")
         }
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("mabFixed")
+            signingConfig = signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
