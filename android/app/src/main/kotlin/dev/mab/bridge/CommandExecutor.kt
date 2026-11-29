@@ -320,11 +320,11 @@ object CommandExecutor {
         val limit = args.optInt("limit", 30).coerceIn(1, 200)
         val arr = JSONArray()
         return try {
-            val (uri, sel, selArgs) = when (kind) {
-                "video" -> Triple(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, null, null)
-                "audio" -> Triple(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, null, null)
-                "docs" -> Triple(MediaStore.Files.getContentUri("external"), DOC_MIME_SELECTION, DOC_MIME_ARGS)
-                else -> Triple(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, null, null)
+            val uri = when (kind) {
+                "video" -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                "audio" -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                "docs" -> MediaStore.Files.getContentUri("external")
+                else -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
             }
             val cols = arrayOf(
                 MediaStore.MediaColumns._ID,
@@ -333,11 +333,17 @@ object CommandExecutor {
                 MediaStore.MediaColumns.DATE_MODIFIED,
                 MediaStore.MediaColumns.DATA,
             )
+            // 4-arg Bundle overload (API 26+): selection/args/limit/sort सब Bundle में; 5-arg classic
+            // overload sortOrder:String? लेता है, इसलिए Bundle वाला ही सही है (बिना root/extra-perm)।
             val bundle = Bundle().apply {
                 putString(android.content.ContentResolver.QUERY_ARG_SQL_SORT_ORDER, "${MediaStore.MediaColumns.DATE_MODIFIED} DESC")
                 putInt(android.content.ContentResolver.QUERY_ARG_LIMIT, limit)
+                if (kind == "docs") {
+                    putString(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION, DOC_MIME_SELECTION)
+                    putStringArray(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, DOC_MIME_ARGS)
+                }
             }
-            ctx.contentResolver.query(uri, cols, sel, selArgs, bundle)?.use { c ->
+            ctx.contentResolver.query(uri, cols, bundle, null)?.use { c ->
                 val iName = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
                 val iSize = c.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
                 val iMod = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
