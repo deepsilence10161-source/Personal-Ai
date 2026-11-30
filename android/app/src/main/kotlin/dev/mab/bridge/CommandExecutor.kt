@@ -404,6 +404,22 @@ object CommandExecutor {
                 .put("tree", tree)
                 .put("summary", sum)
         }
+        if (op == "element-screenshot") {
+            // v2.5: crop a specific element's region for focused agent vision
+            val info = a11y().elementInfo(
+                args.optString("text", null), args.optString("desc", null),
+                args.optString("id", null), args.optString("class", null),
+                args.optBoolean("exact", false)
+            ) ?: throw OpException("NOT_FOUND", "element-screenshot: element न मिली")
+            val bounds = info.optString("bounds", "")
+            val nums = bounds.filter { it.isDigit() || it == '-' }.map { it.toString().toIntOrNull() ?: 0 }
+            if (nums.size < 4) throw OpException("VALIDATION", "invalid bounds: $bounds")
+            val shot = ScreenCapture.grabCrop(
+                args.optInt("maxWidth", 480), args.optInt("quality", 60),
+                nums[0], nums[1], nums[2], nums[3]
+            ) ?: ScreenCapture.grab(args.optInt("maxWidth", 480), args.optInt("quality", 60))
+            return JSONObject().put("screenshot", shot).put("bounds", bounds).put("label", info.optString("text", "").take(80))
+        }
 
         // शेष सभी UI/स्पर्श क्रियाएँ Accessibility से चलती हैं
         val a = a11y()

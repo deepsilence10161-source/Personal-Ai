@@ -161,7 +161,7 @@ object ScreenCapture {
         }
     }
 
-    private fun jpegFromImage(image: Image, maxWidth: Int, quality: Int): JSONObject {
+    private fun jpegFromImage(image: Image, maxWidth: Int, quality: Int, crop: IntArray? = null): JSONObject {
         val plane = image.planes[0]
         val buffer = plane.buffer
         val rowStride = plane.rowStride
@@ -185,10 +185,20 @@ object ScreenCapture {
             }
             bmp.setPixels(pixels, 0, w, 0, 0, w, h)
         }
-        val scale = if (w > maxWidth) maxWidth / w.toFloat() else 1.0f
+        var src = bmp
+        var srcW = w; var srcH = h
+        if (crop != null && crop.size == 4) {
+            val cl = crop[0].coerceIn(0, w); val ct = crop[1].coerceIn(0, h)
+            val cr = crop[2].coerceIn(0, w); val cb = crop[3].coerceIn(0, h)
+            val cw = (cr - cl).coerceAtLeast(1); val ch = (cb - ct).coerceAtLeast(1)
+            src = Bitmap.createBitmap(bmp, cl, ct, cw, ch)
+            srcW = cw; srcH = ch
+            bmp.recycle()
+        }
+        val scale = if (srcW > maxWidth) maxWidth / srcW.toFloat() else 1.0f
         val scaled = if (scale < 1.0f)
-            Bitmap.createScaledBitmap(bmp, (w * scale).toInt(), (h * scale).toInt(), true)
-        else bmp
+            Bitmap.createScaledBitmap(src, (srcW * scale).toInt(), (srcH * scale).toInt(), true)
+        else src
         val baos = ByteArrayOutputStream()
         scaled.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(10, 90), baos)
         val json = JSONObject()
@@ -196,9 +206,31 @@ object ScreenCapture {
             .put("height", scaled.height)
             .put("format", "jpeg")
             .put("base64", Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP))
-        if (scaled != bmp) scaled.recycle()
-        bmp.recycle()
+        if (scaled != src) scaled.recycle()
+        if (src != bmp) src.recycle()
         return json
+    }
+
+    /** v2.5: capture a cropped region (element bounds) as JPEG — focused agent vision on a specific UI area. */
+    fun grabCrop(maxWidth: Int, quality: Int, left: Int, top: Int, right: Int, bottom: Int): JSONObject? {
+        latestJson()?.let { return it }
+        val proj = projection ?: return null
+        val svc = NodeBridgeService.getInstance()
+        val dm = svc?.resources?.displayMetrics ?: return null
+        val w = dm.widthPixels; val h = dm.heightPixels
+        if (reader == null || display == null || width != w || height != h) {
+            if (!rebuild(proj, w, h, dm.densityDpi)) return null
+        }
+        val r = reader ?: return null
+        val image = try { r.acquireLatestImage() } catch (_: Exception) { null }
+        if (image == null) return null
+        return try {
+            jpegFromImage(image, maxWidth, quality, intArrayOf(left, top, right, bottom))
+        } catch (_: Exception) {
+            null
+        } finally {
+            try { image.close() } catch (_: Exception) {}
+        }
     }
 
     private fun rebuild(proj: MediaProjection, w: Int, h: Int, dpi: Int): Boolean {
