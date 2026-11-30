@@ -203,7 +203,7 @@ async function ensureMacroBucket() {
     body: JSON.stringify({ id: MACRO_BUCKET, name: MACRO_BUCKET })
   });
   const txt = await r.text().catch(() => "");
-  if (r.ok || r.status === 409) {
+  if (r.ok || r.status === 409 || /already exists|BucketAlreadyExists/i.test(txt)) {
     macroBucketReady = true;
     return;
   }

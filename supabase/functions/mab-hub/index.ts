@@ -230,7 +230,7 @@ async function ensureMacroBucket(): Promise<void> {
     body: JSON.stringify({ id: MACRO_BUCKET, name: MACRO_BUCKET }),
   });
   const txt = await r.text().catch(() => "");
-  if (r.ok || r.status === 409) { macroBucketReady = true; return; }
+  if (r.ok || r.status === 409 || /already exists|BucketAlreadyExists/i.test(txt)) { macroBucketReady = true; return; }
   throw new HubError(500, "STORAGE", `bucket create failed ${r.status}: ${txt.slice(0, 300)}`);
 }
 
