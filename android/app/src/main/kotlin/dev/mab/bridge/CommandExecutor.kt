@@ -231,6 +231,7 @@ object CommandExecutor {
             "clipboard-read" -> return clipboardRead(ctx)
             "clipboard-write" -> return clipboardWrite(ctx, args)
             "copy-element-text" -> return copyElementText(ctx, args)
+            "auto-act" -> return autoAct(args)
             "files-list" -> return filesList(ctx, args)
             "notifications" -> return notifications(args)
             "notifications-dismiss" -> return notificationsDismiss(ctx, args)
@@ -1069,6 +1070,33 @@ object CommandExecutor {
         val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("mab", txt))
         return JSONObject().put("copied", true).put("text", txt).put("clipboard", true)
+    }
+
+    /** v2.5: fastest act+verify path — find element, perform gesture, settle, and read back
+     *  compact screen state ALL in ONE device call (vs mab_act's multiple hub round-trips). */
+    private fun autoAct(args: JSONObject): JSONObject {
+        val action = args.optString("action", "tap")
+        val info = a11y().elementInfo(
+            args.optString("text", null), args.optString("desc", null),
+            args.optString("id", null), args.optString("class", null),
+            args.optBoolean("exact", false)
+        ) ?: return JSONObject().put("ok", false).put("error", "element न मिली")
+        val x = info.optInt("x"); val y = info.optInt("y")
+        val ok = when (action) {
+            "long-press" -> a11y().gestureLongPress(x, y, args.optLong("durationMs", 600L))
+            "double-tap" -> a11y().gestureDoubleTap(x, y)
+            else -> a11y().gestureTap(x, y) // tap (default)
+        }
+        try { Thread.sleep(args.optLong("settleMs", 1500L).coerceIn(0L, 4000L)) } catch (_: Exception) {}
+        val summary = screenSummary(120)
+        return JSONObject()
+            .put("ok", ok)
+            .put("action", action)
+            .put("x", x).put("y", y)
+            .put("label", info.optString("text", "").take(80))
+            .put("fingerprint", summary.optString("fingerprint", ""))
+            .put("foreground", summary.optString("foreground", ""))
+            .put("nodes", summary.optInt("nodes", 0))
     }
 
     private fun notifications(args: JSONObject): JSONObject {
