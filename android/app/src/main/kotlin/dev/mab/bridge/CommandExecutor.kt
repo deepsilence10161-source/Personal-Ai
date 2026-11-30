@@ -465,16 +465,6 @@ object CommandExecutor {
                 args.optBoolean("exact", false),
                 args.optString("to").ifBlank { null },
             ).put("foreground", a.getLastPackage())
-            "set-slider" -> a.setSlider(
-                args.optString("text").ifBlank { null },
-                args.optString("desc").ifBlank { null },
-                args.optString("id").ifBlank { null },
-                args.optString("class").ifBlank { null },
-                args.optBoolean("exact", false),
-                if (args.has("value")) args.optInt("value") else null,
-                if (args.has("percent")) args.optInt("percent") else null,
-                if (args.has("progress")) args.optInt("progress") else null,
-            ).put("foreground", a.getLastPackage())
             "dismiss-keyboard" -> a.dismissKeyboard()
             else -> throw OpException("UNKNOWN_OP", "अज्ञात op: $op")
         }

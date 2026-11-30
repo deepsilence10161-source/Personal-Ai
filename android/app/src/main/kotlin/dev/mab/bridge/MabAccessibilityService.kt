@@ -383,48 +383,14 @@ class MabAccessibilityService : AccessibilityService() {
         val ok = if (wantOn == currentlyOn) {
             true // already in desired state
         } else {
-            target.performAction(AccessibilityNodeInfo.ACTION_TOGGLE).also { if (it) invalidateTree() }
+            val action = if (wantOn) AccessibilityNodeInfo.ACTION_CHECK else AccessibilityNodeInfo.ACTION_UNCHECK
+            target.performAction(action).also { if (it) invalidateTree() }
         }
         return JSONObject()
             .put("toggled", ok)
             .put("wasOn", currentlyOn)
             .put("nowOn", if (ok) wantOn else currentlyOn)
             .put("class", target.className?.toString()?.substringAfterLast('.') ?: "")
-    }
-
-    /** v2.5: set a SeekBar progress to an absolute value or percent (0–100). */
-    fun setSlider(
-        text: String?, desc: String?, id: String?, className: String?,
-        exact: Boolean, value: Int?, percent: Int?, progress: Int?
-    ): JSONObject {
-        val target = findNode(text, desc, id, className ?: "SeekBar", exact)
-            ?: findNode(text, desc, id, className, exact)
-            ?: return JSONObject().put("set", false).put("error", "seekbar न मिली")
-        val max = target.max?.coerceAtLeast(0) ?: 100
-        val raw = when {
-            progress != null -> progress
-            percent != null -> (max * percent / 100).toInt()
-            value != null -> value
-            else -> return JSONObject().put("set", false).put("error", "value/percent/progress देंगे")
-        }
-        val clamped = raw.coerceIn(0, max)
-        // Preferred: reflect setProgress on the underlying SeekBar view (reliable, API-safe)
-        var ok = false
-        try {
-            val view = target.getAccessibilityNodeView()
-            if (view != null) {
-                val m = view.javaClass.getMethod("setProgress", Int::class.javaPrimitiveType)
-                m.invoke(view, clamped)
-                ok = true
-            }
-        } catch (_: Exception) {}
-        if (!ok) {
-            // Fallback: a11y ACTION_SET_PROGRESS (API 29+)
-            val args = Bundle().apply { putInt("ACTION_ARGUMENT_SET_PROGRESS", clamped) }
-            ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_PROGRESS, args)
-        }
-        if (ok) invalidateTree()
-        return JSONObject().put("set", ok).put("progress", target.current ?: clamped).put("max", max)
     }
 
     /** v2.5: hide the soft keyboard (clear focus / IME action). */
