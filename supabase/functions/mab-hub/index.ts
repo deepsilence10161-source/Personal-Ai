@@ -707,6 +707,58 @@ async function handleFindTap(args: Record<string, unknown>) {
   };
 }
 
+/** v2.5: the agent's act+verify primitive — resolve an element, perform ONE action,
+ *  settle, and return a verification snapshot (summary + small screenshot) in a single
+ *  round-trip. This is the fastest, most reliable "do something and confirm" path. */
+async function handleAct(args: Record<string, unknown>) {
+  const action = String(args.action || "tap");
+  const text = args.text ? String(args.text) : "";
+  const desc = args.desc ? String(args.desc) : "";
+  const id = args.id ? String(args.id) : "";
+  const actionText = args.actionText ? String(args.actionText) : "";
+  const sel = { text: text || undefined, desc: desc || undefined, id: id || undefined };
+  const hasSel = !!(text || desc || id);
+  const hasCoords = typeof args.x === "number" && typeof args.y === "number";
+
+  let pre: Record<string, unknown>;
+  if (action === "input" || action === "type") {
+    if (!actionText) throw new HubError(400, "VALIDATION", "input action के लिए actionText आवश्यक है");
+    if (hasSel) await executeOp("tap-element", sel);
+    pre = await executeOp("type", { text: actionText, mode: String(args.mode || "replace") });
+  } else if (action === "long-press") {
+    pre = hasSel
+      ? await executeOp("long-press-element", { ...sel, durationMs: Number(args.durationMs || 600) })
+      : await executeOp("long-press", { x: Number(args.x), y: Number(args.y), durationMs: Number(args.durationMs || 600) });
+  } else if (action === "scroll") {
+    pre = await executeOp("scroll", { direction: String(args.direction || "down") });
+  } else if (action === "paste") {
+    if (!actionText) throw new HubError(400, "VALIDATION", "paste action के लिए actionText आवश्यक है");
+    pre = await executeOp("paste", { text: actionText });
+  } else { // tap (default)
+    pre = hasSel
+      ? await executeOp("tap-element", sel)
+      : await executeOp("tap", { x: Number(args.x), y: Number(args.y) });
+  }
+
+  // Let the UI settle before verifying
+  await executeOp("settle", { maxWaitMs: Number(args.settleMs || 2500) });
+
+  const out: Record<string, unknown> = { action, ok: true, ...pre };
+  if (args.verify !== false) {
+    const [sum, shot] = await Promise.all([
+      executeOp("screen-summary", { maxNodes: 120 }).catch(() => null),
+      executeOp("screenshot", { maxWidth: 480, quality: 50 }).catch(() => null),
+    ]);
+    out.verify = {
+      summary: sum,
+      screenshot: shot && shot.base64
+        ? { width: shot.width, height: shot.height, bytes: String(shot.base64).length, base64: shot.base64 }
+        : null,
+    };
+  }
+  return out;
+}
+
 async function handleMultiAction(args: Record<string, unknown>) {
   const steps = args.steps as Array<{ op: string; args?: Record<string, unknown> }>;
   if (!Array.isArray(steps) || steps.length < 1 || steps.length > 10) {
@@ -935,6 +987,7 @@ const MCP_TOOLS = [
   { name: "mab_clipboard_write", description: "क्लिपबोर्ड में टेक्स्ट लिखें।", inputSchema: { type: "object", required: ["text"], properties: { text: { type: "string" } } } },
   { name: "mab_copy_element_text", description: "A11y tree से element tìm kar uske text को clipboard में copy करें (agent data extraction)।", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" } } } },
   { name: "mab_multi_action", description: "एक ही कॉल में 1–10 क्रमबद्ध क्रियाएँ चलाएँ।", inputSchema: { type: "object", required: ["steps"], properties: { steps: { type: "array" }, continueOnError: { type: "boolean" } } } },
+  { name: "mab_act", description: "Agent act+verify primitive — element resolve kar action (tap/input/long-press/scroll/paste) करो, settle करो, और verification snapshot (summary + screenshot) एक्क ही round-trip में वापस पाओ।", inputSchema: { type: "object", properties: { action: { type: "string", enum: ["tap", "input", "long-press", "scroll", "paste"] }, text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, x: { type: "number" }, y: { type: "number" }, actionText: { type: "string" }, mode: { type: "string" }, direction: { type: "string" }, durationMs: { type: "number" }, settleMs: { type: "number" }, verify: { type: "boolean" } } } },
   { name: "mab_multi_op", description: "Device-side batch — nhiều op device पर एक ही कॉल में चलाएँ (hub round-trips के बजाय fastest path, tap+screen+tap एक साथ)।", inputSchema: { type: "object", required: ["steps"], properties: { steps: { type: "array" } } } },
   { name: "mab_screenshot_latest", description: "क्लाउड कैश से नवीनतम स्क्रीनशॉट तुरंत लें (live screen viewing — fastest path, कोई फोन round-trip नहीं)।", inputSchema: { type: "object", properties: {} } },
   { name: "mab_screen_push", description: "फोन से एक स्क्रीनशॉट क्लाउड कैश में डालें (device-side push, live viewer के लिए)।", inputSchema: { type: "object", required: ["base64"], properties: { base64: { type: "string" }, width: { type: "number" }, height: { type: "number" }, via: { type: "string" } } } },
@@ -1088,6 +1141,7 @@ async function callMcpTool(name: string, args: Record<string, unknown>) {
   }
   if (name === "mab_find_tap") return { content: [{ type: "text", text: JSON.stringify(await handleFindTap(args)) }] };
   if (name === "mab_multi_action") return { content: [{ type: "text", text: JSON.stringify(await handleMultiAction(args)) }] };
+  if (name === "mab_act") return { content: [{ type: "text", text: JSON.stringify(await handleAct(args)) }] };
   if (name === "mab_vision") {
     // Unified vision state: screenshot + OCR + screen summary in one tool call
     const shot = await executeOp("screenshot", { maxWidth: 720, quality: 55 });

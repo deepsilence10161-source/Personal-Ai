@@ -623,6 +623,44 @@ async function handleFindTap(args) {
     ...tapRes
   };
 }
+async function handleAct(args) {
+  const action = String(args.action || "tap");
+  const text = args.text ? String(args.text) : "";
+  const desc = args.desc ? String(args.desc) : "";
+  const id = args.id ? String(args.id) : "";
+  const actionText = args.actionText ? String(args.actionText) : "";
+  const sel = { text: text || void 0, desc: desc || void 0, id: id || void 0 };
+  const hasSel = !!(text || desc || id);
+  const hasCoords = typeof args.x === "number" && typeof args.y === "number";
+  let pre;
+  if (action === "input" || action === "type") {
+    if (!actionText) throw new HubError(400, "VALIDATION", "input action \u0915\u0947 \u0932\u093F\u090F actionText \u0906\u0935\u0936\u094D\u092F\u0915 \u0939\u0948");
+    if (hasSel) await executeOp("tap-element", sel);
+    pre = await executeOp("type", { text: actionText, mode: String(args.mode || "replace") });
+  } else if (action === "long-press") {
+    pre = hasSel ? await executeOp("long-press-element", { ...sel, durationMs: Number(args.durationMs || 600) }) : await executeOp("long-press", { x: Number(args.x), y: Number(args.y), durationMs: Number(args.durationMs || 600) });
+  } else if (action === "scroll") {
+    pre = await executeOp("scroll", { direction: String(args.direction || "down") });
+  } else if (action === "paste") {
+    if (!actionText) throw new HubError(400, "VALIDATION", "paste action \u0915\u0947 \u0932\u093F\u090F actionText \u0906\u0935\u0936\u094D\u092F\u0915 \u0939\u0948");
+    pre = await executeOp("paste", { text: actionText });
+  } else {
+    pre = hasSel ? await executeOp("tap-element", sel) : await executeOp("tap", { x: Number(args.x), y: Number(args.y) });
+  }
+  await executeOp("settle", { maxWaitMs: Number(args.settleMs || 2500) });
+  const out = { action, ok: true, ...pre };
+  if (args.verify !== false) {
+    const [sum, shot] = await Promise.all([
+      executeOp("screen-summary", { maxNodes: 120 }).catch(() => null),
+      executeOp("screenshot", { maxWidth: 480, quality: 50 }).catch(() => null)
+    ]);
+    out.verify = {
+      summary: sum,
+      screenshot: shot && shot.base64 ? { width: shot.width, height: shot.height, bytes: String(shot.base64).length, base64: shot.base64 } : null
+    };
+  }
+  return out;
+}
 async function handleMultiAction(args) {
   const steps = args.steps;
   if (!Array.isArray(steps) || steps.length < 1 || steps.length > 10) {
@@ -845,6 +883,7 @@ const MCP_TOOLS = [
   { name: "mab_clipboard_write", description: "\u0915\u094D\u0932\u093F\u092A\u092C\u094B\u0930\u094D\u0921 \u092E\u0947\u0902 \u091F\u0947\u0915\u094D\u0938\u094D\u091F \u0932\u093F\u0916\u0947\u0902\u0964", inputSchema: { type: "object", required: ["text"], properties: { text: { type: "string" } } } },
   { name: "mab_copy_element_text", description: "A11y tree \u0938\u0947 element t\xECm kar uske text \u0915\u094B clipboard \u092E\u0947\u0902 copy \u0915\u0930\u0947\u0902 (agent data extraction)\u0964", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" } } } },
   { name: "mab_multi_action", description: "\u090F\u0915 \u0939\u0940 \u0915\u0949\u0932 \u092E\u0947\u0902 1\u201310 \u0915\u094D\u0930\u092E\u092C\u0926\u094D\u0927 \u0915\u094D\u0930\u093F\u092F\u093E\u090F\u0901 \u091A\u0932\u093E\u090F\u0901\u0964", inputSchema: { type: "object", required: ["steps"], properties: { steps: { type: "array" }, continueOnError: { type: "boolean" } } } },
+  { name: "mab_act", description: "Agent act+verify primitive \u2014 element resolve kar action (tap/input/long-press/scroll/paste) \u0915\u0930\u094B, settle \u0915\u0930\u094B, \u0914\u0930 verification snapshot (summary + screenshot) \u090F\u0915\u094D\u0915 \u0939\u0940 round-trip \u092E\u0947\u0902 \u0935\u093E\u092A\u0938 \u092A\u093E\u0913\u0964", inputSchema: { type: "object", properties: { action: { type: "string", enum: ["tap", "input", "long-press", "scroll", "paste"] }, text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, x: { type: "number" }, y: { type: "number" }, actionText: { type: "string" }, mode: { type: "string" }, direction: { type: "string" }, durationMs: { type: "number" }, settleMs: { type: "number" }, verify: { type: "boolean" } } } },
   { name: "mab_multi_op", description: "Device-side batch \u2014 nhi\u1EC1u op device \u092A\u0930 \u090F\u0915 \u0939\u0940 \u0915\u0949\u0932 \u092E\u0947\u0902 \u091A\u0932\u093E\u090F\u0901 (hub round-trips \u0915\u0947 \u092C\u091C\u093E\u092F fastest path, tap+screen+tap \u090F\u0915 \u0938\u093E\u0925)\u0964", inputSchema: { type: "object", required: ["steps"], properties: { steps: { type: "array" } } } },
   { name: "mab_screenshot_latest", description: "\u0915\u094D\u0932\u093E\u0909\u0921 \u0915\u0948\u0936 \u0938\u0947 \u0928\u0935\u0940\u0928\u0924\u092E \u0938\u094D\u0915\u094D\u0930\u0940\u0928\u0936\u0949\u091F \u0924\u0941\u0930\u0902\u0924 \u0932\u0947\u0902 (live screen viewing \u2014 fastest path, \u0915\u094B\u0908 \u092B\u094B\u0928 round-trip \u0928\u0939\u0940\u0902)\u0964", inputSchema: { type: "object", properties: {} } },
   { name: "mab_screen_push", description: "\u092B\u094B\u0928 \u0938\u0947 \u090F\u0915 \u0938\u094D\u0915\u094D\u0930\u0940\u0928\u0936\u0949\u091F \u0915\u094D\u0932\u093E\u0909\u0921 \u0915\u0948\u0936 \u092E\u0947\u0902 \u0921\u093E\u0932\u0947\u0902 (device-side push, live viewer \u0915\u0947 \u0932\u093F\u090F)\u0964", inputSchema: { type: "object", required: ["base64"], properties: { base64: { type: "string" }, width: { type: "number" }, height: { type: "number" }, via: { type: "string" } } } },
@@ -995,6 +1034,7 @@ async function callMcpTool(name, args) {
   }
   if (name === "mab_find_tap") return { content: [{ type: "text", text: JSON.stringify(await handleFindTap(args)) }] };
   if (name === "mab_multi_action") return { content: [{ type: "text", text: JSON.stringify(await handleMultiAction(args)) }] };
+  if (name === "mab_act") return { content: [{ type: "text", text: JSON.stringify(await handleAct(args)) }] };
   if (name === "mab_vision") {
     const shot = await executeOp("screenshot", { maxWidth: 720, quality: 55 });
     const [ocrRes, sumRes] = await Promise.all([
