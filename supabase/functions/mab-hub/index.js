@@ -815,7 +815,7 @@ async function handleMacroSave(args) {
 }
 async function macroManifest() {
   const r = await storageOp(`${MACRO_BUCKET}/index.json`);
-  if (r.status === 404) return [];
+  if (r.status === 400 || r.status === 404) return [];
   if (!r.ok) throw new HubError(500, "STORAGE", `manifest load failed: ${r.status}`);
   const m = await r.json().catch(() => ({}));
   return Array.isArray(m?.macros) ? m.macros : [];

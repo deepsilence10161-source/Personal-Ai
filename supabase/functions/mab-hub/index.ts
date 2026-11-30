@@ -926,7 +926,8 @@ async function handleMacroSave(args: Record<string, unknown>) {
 
 async function macroManifest(): Promise<Array<{ name: string; updated_at: string }>> {
   const r = await storageOp(`${MACRO_BUCKET}/index.json`);
-  if (r.status === 404) return [];
+  // object missing → Storage returns 400/404 (not a real error); treat as empty manifest
+  if (r.status === 400 || r.status === 404) return [];
   if (!r.ok) throw new HubError(500, "STORAGE", `manifest load failed: ${r.status}`);
   const m = await r.json().catch(() => ({}));
   return Array.isArray(m?.macros) ? m.macros : [];
