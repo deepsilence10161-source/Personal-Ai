@@ -1231,9 +1231,9 @@ object CommandExecutor {
             .put("nodes", summary.optInt("nodes", 0))
             .put("verify", JSONObject()
                 .put("summary", summary)
-                .put("screenshot", shotBase64 != null
-                    ? JSONObject().put("width", shotW).put("height", shotH).put("base64", shotBase64)
-                    : JSONObject().put("null", true)))
+                .put("screenshot", shotBase64 == null
+                    ? JSONObject().put("null", true)
+                    : JSONObject().put("width", shotW).put("height", shotH).put("base64", shotBase64)))
     }
 
     /** v2.5.17: script — run a multi-step flow device-side in ONE RTT (replaces hub-side
@@ -1280,7 +1280,7 @@ object CommandExecutor {
                     val expect = st.optJSONObject("expect")
                     if (expect != null) {
                         val f = a11y().find(expect.optString("text", null), expect.optString("desc", null), null, 1)
-                        val found = f?.optJSONArray("matches")?.length() > 0
+                        val found = (f?.optJSONArray("matches")?.length() ?: 0) > 0
                         results.put(JSONObject().put("step", label).put("type", "expect").put("ok", found == true).put("expected", expect))
                         executed++
                         if (!found && st.optString("onMissing", "continue") == "stop") { failed = true; break }
