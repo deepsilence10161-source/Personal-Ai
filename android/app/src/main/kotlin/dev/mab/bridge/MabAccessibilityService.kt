@@ -12,6 +12,8 @@ import android.os.Bundle
 import android.util.Base64
 import android.util.Pair
 import android.view.Display
+import android.view.KeyEvent
+import android.view.InputEvent
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -457,22 +459,30 @@ class MabAccessibilityService : AccessibilityService() {
         return JSONObject().put("dismissed", done)
     }
 
-    /** v2.5: dispatch an IME action (done/next/go/send/previous) on the focused field — form submission. */
+    /** v2.5: dispatch an IME action (done/next/go/send/previous) on the focused field — form submission.
+     *  Rootless path: inject the corresponding KeyEvent via UiAutomation (a11y has no IME action constants). */
     fun imeAction(action: String): JSONObject {
-        val root = appRoot() ?: return JSONObject().put("done", false).put("error", "root नहीं")
-        val node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-            ?: findEditable(root, 0)
-            ?: return JSONObject().put("done", false).put("error", "focused input नहीं")
-        val act = when (action.lowercase()) {
-            "next" -> AccessibilityNodeInfo.ACTION_NEXT
-            "go" -> AccessibilityNodeInfo.ACTION_GO
-            "send" -> AccessibilityNodeInfo.ACTION_SEND
-            "previous" -> AccessibilityNodeInfo.ACTION_PREVIOUS
-            else -> AccessibilityNodeInfo.ACTION_DONE
+        val a = action.lowercase()
+        val (keyCode, meta) = when (a) {
+            "next" -> android.view.KeyEvent.KEYCODE_TAB to 0
+            "previous" -> android.view.KeyEvent.KEYCODE_TAB to android.view.KeyEvent.META_SHIFT_ON
+            "go", "send" -> android.view.KeyEvent.KEYCODE_ENTER to 0
+            else -> android.view.KeyEvent.KEYCODE_ENTER to 0 // done
         }
-        val ok = node.performAction(act)
+        val ok = injectKey(keyCode, meta)
         if (ok) invalidateTree()
-        return JSONObject().put("done", ok).put("action", act)
+        return JSONObject().put("done", ok).put("action", a).put("keyCode", keyCode)
+    }
+
+    /** v2.5: inject a single KeyEvent via UiAutomation (rootless key injection for IME/keys). */
+    private fun injectKey(keyCode: Int, metaState: Int): Boolean {
+        return try {
+            val ui = uiAutomation
+            if (ui == null) return false
+            val down = KeyEvent(KeyEvent.ACTION_DOWN, keyCode, System.currentTimeMillis(), metaState)
+            val up = KeyEvent(KeyEvent.ACTION_UP, keyCode, System.currentTimeMillis(), metaState)
+            ui.injectInputEvent(down as InputEvent, 0) && ui.injectInputEvent(up as InputEvent, 0)
+        } catch (_: Exception) { false }
     }
 
     fun getLastPackage(): String? = lastPackage
