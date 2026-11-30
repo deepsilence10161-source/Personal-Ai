@@ -376,6 +376,9 @@ object CommandExecutor {
         if (op == "ocr") {
             return ocr(args.optInt("maxWidth", 720))
         }
+        if (op == "screen-summary") {
+            return screenSummary(args.optInt("maxNodes", 140))
+        }
 
         // शेष सभी UI/स्पर्श क्रियाएँ Accessibility से चलती हैं
         val a = a11y()
@@ -969,6 +972,31 @@ object CommandExecutor {
             t.start()
             JSONObject().put("streaming", true).put("intervalMs", intervalMs)
         }
+    }
+
+    /** v2.5: compact screen state — fingerprint + foreground + node count + top clickable elements.
+     *  Cheap "what's on screen" overview for agents that don't need the full tree. */
+    private fun screenSummary(maxNodes: Int): JSONObject {
+        val snap = a11y().snapshot(maxNodes)
+        val nodes = snap.optJSONArray("nodes") ?: JSONArray()
+        val top = JSONArray()
+        for (i in 0 until nodes.length() && top.length() < 8) {
+            val n = nodes.optJSONObject(i) ?: continue
+            if (n.optBoolean("clickable", false) || n.optBoolean("editable", false)) {
+                val o = JSONObject()
+                n.optString("text", "").takeIf { it.isNotEmpty() }?.let { o.put("text", it) }
+                n.optString("desc", "").takeIf { it.isNotEmpty() }?.let { o.put("desc", it) }
+                o.put("bounds", n.optString("bounds", ""))
+                top.put(o)
+            }
+        }
+        return JSONObject()
+            .put("fingerprint", snap.optString("foreground", "") + nodes.length())
+            .put("foreground", snap.optString("foreground", ""))
+            .put("nodes", nodes.length())
+            .put("width", snap.optInt("width", 0))
+            .put("height", snap.optInt("height", 0))
+            .put("topActions", top)
     }
 
     private fun a11yOrNull(): MabAccessibilityService? = try { a11y() } catch (_: Exception) { null }
