@@ -415,6 +415,41 @@ class MabAccessibilityService : AccessibilityService() {
             .put("elapsedMs", System.currentTimeMillis() - start)
     }
 
+    /** v2.5: poll until an element appears (device-side — no hub round-trips). */
+    fun waitForElement(text: String?, desc: String?, id: String?, className: String?, exact: Boolean, timeoutMs: Long): JSONObject {
+        val start = System.currentTimeMillis()
+        val deadline = start + timeoutMs.coerceIn(500L, 20_000L)
+        var polls = 0
+        while (System.currentTimeMillis() < deadline) {
+            polls++
+            val m = elementInfo(text, desc, id, className, exact)
+            if (m != null) {
+                invalidateTree()
+                return JSONObject().put("found", true).put("polls", polls)
+                    .put("elapsedMs", System.currentTimeMillis() - start).put("match", m)
+            }
+            try { Thread.sleep(150) } catch (_: Exception) {}
+        }
+        return JSONObject().put("found", false).put("polls", polls)
+            .put("elapsedMs", System.currentTimeMillis() - start)
+    }
+
+    /** v2.5: find an element and tap it in one device call (composite, faster than two round-trips). */
+    fun findTap(text: String?, desc: String?, id: String?, className: String?, exact: Boolean): JSONObject {
+        val info = elementInfo(text, desc, id, className, exact)
+            ?: throw CommandExecutor.OpException("NOT_FOUND", "find-tap: element न मिली")
+        val x = info.getInt("x")
+        val y = info.getInt("y")
+        val ok = gestureTap(x, y)
+        return JSONObject().put("tapped", ok).put("x", x).put("y", y)
+            .put("ref", elementRef(
+                info.optString("text", "").ifEmpty { null },
+                info.optString("desc", "").ifEmpty { null },
+                info.optString("id", "").ifEmpty { null },
+                info.optString("class", "").ifEmpty { null }
+            ))
+    }
+
     private fun dfsFast(node: AccessibilityNodeInfo, arr: JSONArray, max: Int, depth: Int) {
         if (arr.length() >= max || depth > 40) return
         // Skip invisible subtrees — the biggest traversal win on busy screens

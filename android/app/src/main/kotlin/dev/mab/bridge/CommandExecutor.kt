@@ -288,6 +288,16 @@ object CommandExecutor {
             "screen-stream" -> return screenStream(ctx, args)
             "action-history" -> return actionHistory()
             "settle" -> return a11y().settle(args.optLong("maxWaitMs", 3000L))
+            "wait-for-element" -> return a11y().waitForElement(
+                args.optString("text", null), args.optString("desc", null),
+                args.optString("id", null), args.optString("class", null),
+                args.optBoolean("exact", false), args.optLong("timeoutMs", 5000L)
+            )
+            "find-tap" -> return a11y().findTap(
+                args.optString("text", null), args.optString("desc", null),
+                args.optString("id", null), args.optString("class", null),
+                args.optBoolean("exact", false)
+            )
             "gesture-sequence" -> return a11y().gestureSequence(args.optJSONArray("steps") ?: JSONArray())
             "action-undo" -> return actionUndo(args.optInt("steps", 1))
             "capture-enable" -> return captureEnable(ctx)
