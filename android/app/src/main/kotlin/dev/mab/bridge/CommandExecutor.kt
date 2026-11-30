@@ -980,8 +980,11 @@ object CommandExecutor {
         val snap = a11y().snapshot(maxNodes)
         val nodes = snap.optJSONArray("nodes") ?: JSONArray()
         val top = JSONArray()
-        for (i in 0 until nodes.length() && top.length() < 8) {
-            val n = nodes.optJSONObject(i) ?: continue
+        var i = 0
+        while (i < nodes.length() && top.length() < 8) {
+            val n = nodes.optJSONObject(i)
+            i++
+            if (n == null) continue
             if (n.optBoolean("clickable", false) || n.optBoolean("editable", false)) {
                 val o = JSONObject()
                 n.optString("text", "").takeIf { it.isNotEmpty() }?.let { o.put("text", it) }
