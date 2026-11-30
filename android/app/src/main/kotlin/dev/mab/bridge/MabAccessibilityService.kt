@@ -477,11 +477,11 @@ class MabAccessibilityService : AccessibilityService() {
     /** v2.5: inject a single KeyEvent via UiAutomation (rootless key injection for IME/keys). */
     private fun injectKey(keyCode: Int, metaState: Int): Boolean {
         return try {
-            val ui = uiAutomation
-            if (ui == null) return false
-            val down = KeyEvent(KeyEvent.ACTION_DOWN, keyCode, System.currentTimeMillis(), metaState)
-            val up = KeyEvent(KeyEvent.ACTION_UP, keyCode, System.currentTimeMillis(), metaState)
-            ui.injectInputEvent(down as InputEvent, 0) && ui.injectInputEvent(up as InputEvent, 0)
+            val ui = getUiAutomation() ?: return false
+            val t = System.currentTimeMillis()
+            val down = KeyEvent(KeyEvent.ACTION_DOWN, keyCode, t, metaState)
+            val up = KeyEvent(KeyEvent.ACTION_UP, keyCode, t, metaState)
+            ui.injectInputEvent(down, 0) && ui.injectInputEvent(up, 0)
         } catch (_: Exception) { false }
     }
 
