@@ -215,7 +215,11 @@ async function runSql(sql: string): Promise<void> {
     headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}`, "Content-Type": "application/json" },
     body: JSON.stringify({ query: sql }),
   });
-  if (!r.ok) throw new HubError(500, "SQL", `runSql failed ${r.status}: ${(await r.text()).slice(0, 300)}`);
+  const text = await r.text();
+  let status = "";
+  try { status = JSON.parse(text).status || ""; } catch { /* raw body */ }
+  if (!r.ok || status === "error")
+    throw new HubError(500, "SQL", `runSql failed ${r.status} [${status}]: ${text.slice(0, 400)}`);
 }
 
 /** Self-bootstrap the mab_macros table on first use (idempotent). */
