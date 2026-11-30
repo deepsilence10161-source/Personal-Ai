@@ -12,8 +12,6 @@ import android.os.Bundle
 import android.util.Base64
 import android.util.Pair
 import android.view.Display
-import android.view.KeyEvent
-import android.view.InputEvent
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -457,32 +455,6 @@ class MabAccessibilityService : AccessibilityService() {
             ?.performAction(AccessibilityNodeInfo.ACTION_CLEAR_FOCUS) ?: true
         invalidateTree()
         return JSONObject().put("dismissed", done)
-    }
-
-    /** v2.5: dispatch an IME action (done/next/go/send/previous) on the focused field — form submission.
-     *  Rootless path: inject the corresponding KeyEvent via UiAutomation (a11y has no IME action constants). */
-    fun imeAction(action: String): JSONObject {
-        val a = action.lowercase()
-        val (keyCode, meta) = when (a) {
-            "next" -> android.view.KeyEvent.KEYCODE_TAB to 0
-            "previous" -> android.view.KeyEvent.KEYCODE_TAB to android.view.KeyEvent.META_SHIFT_ON
-            "go", "send" -> android.view.KeyEvent.KEYCODE_ENTER to 0
-            else -> android.view.KeyEvent.KEYCODE_ENTER to 0 // done
-        }
-        val ok = injectKey(keyCode, meta)
-        if (ok) invalidateTree()
-        return JSONObject().put("done", ok).put("action", a).put("keyCode", keyCode)
-    }
-
-    /** v2.5: inject a single KeyEvent via UiAutomation (rootless key injection for IME/keys). */
-    private fun injectKey(keyCode: Int, metaState: Int): Boolean {
-        return try {
-            val ui = getUiAutomation() ?: return false
-            val t = System.currentTimeMillis()
-            val down = KeyEvent(KeyEvent.ACTION_DOWN, keyCode, t, metaState)
-            val up = KeyEvent(KeyEvent.ACTION_UP, keyCode, t, metaState)
-            ui.injectInputEvent(down, 0) && ui.injectInputEvent(up, 0)
-        } catch (_: Exception) { false }
     }
 
     fun getLastPackage(): String? = lastPackage

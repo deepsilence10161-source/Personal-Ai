@@ -484,7 +484,6 @@ object CommandExecutor {
                 args.optString("to").ifBlank { null },
             ).put("foreground", a.getLastPackage())
             "dismiss-keyboard" -> a.dismissKeyboard()
-            "ime-action" -> a.imeAction(args.optString("action", "done")).put("foreground", a.getLastPackage())
             else -> throw OpException("UNKNOWN_OP", "अज्ञात op: $op")
         }
     }
