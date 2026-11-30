@@ -805,6 +805,7 @@ const MCP_TOOLS = [
   { name: "mab_screen_summary", description: "Compact screen state \u2014 fingerprint, foreground, node count, top clickable elements\u0964 Full tree \u0915\u0947 \u092C\u091C\u093E\u092F quick overview (cheapest state read)\u0964", inputSchema: { type: "object", properties: { maxNodes: { type: "number" } } } },
   { name: "mab_screenshot", description: "\u0935\u0930\u094D\u0924\u092E\u093E\u0928 \u0938\u094D\u0915\u094D\u0930\u0940\u0928 \u0915\u093E JPEG \u0938\u094D\u0915\u094D\u0930\u0940\u0928\u0936\u0949\u091F \u0932\u0947\u0902 (\u092C\u093F\u0928\u093E \u092A\u0949\u092A\u0905\u092A Accessibility \u092F\u093E MediaProjection \u0926\u094D\u0935\u093E\u0930\u093E)\u0964", inputSchema: { type: "object", properties: { maxWidth: { type: "number" }, quality: { type: "number" } } } },
   { name: "mab_ocr", description: "\u0938\u094D\u0915\u094D\u0930\u0940\u0928 \u0938\u0947 \u091F\u0947\u0915\u094D\u0938\u094D\u091F \u0928\u093F\u0915\u093E\u0932\u0947\u0902 (on-device OCR, ML Kit) \u2014 non-accessibility/canvas apps \u0915\u0947 \u0932\u093F\u090F vision fallback\u0964", inputSchema: { type: "object", properties: { maxWidth: { type: "number" } } } },
+  { name: "mab_vision", description: "Unified vision state \u2014 screenshot + OCR + screen summary \u090F\u0915 \u0939\u0940 call \u092E\u0947\u0902 (agent vision path, single round-trip)\u0964", inputSchema: { type: "object", properties: { maxWidth: { type: "number" } } } },
   { name: "mab_tap", description: "\u0938\u094D\u0915\u094D\u0930\u0940\u0928 \u092A\u0930 (x,y) \u092A\u0930 \u091F\u0948\u092A \u0915\u0930\u0947\u0902\u0964", inputSchema: { type: "object", required: ["x", "y"], properties: { x: { type: "number" }, y: { type: "number" } } } },
   { name: "mab_tap_ref", description: "element \u0915\u094B find se lewa hua stable ref \u092A\u0930 \u091F\u0948\u092A \u0915\u0930\u0947\u0902 \u2014 UI \u092C\u0926\u0932\u0928\u0947 \u092A\u0930 \u092D\u0940 accurate re-resolve (coordinates stale \u0939\u094B\u0928\u0947 \u0938\u0947 \u092C\u091A\u093E\u0924\u093E \u0939\u0948)\u0964", inputSchema: { type: "object", required: ["ref"], properties: { ref: { type: "string" } } } },
   { name: "mab_double_tap", description: "\u0938\u094D\u0915\u094D\u0930\u0940\u0928 \u092A\u0930 (x,y) \u092A\u0930 \u0921\u092C\u0932-\u091F\u0948\u092A \u0915\u0930\u0947\u0902\u0964", inputSchema: { type: "object", required: ["x", "y"], properties: { x: { type: "number" }, y: { type: "number" } } } },
@@ -980,6 +981,19 @@ async function callMcpTool(name, args) {
   }
   if (name === "mab_find_tap") return { content: [{ type: "text", text: JSON.stringify(await handleFindTap(args)) }] };
   if (name === "mab_multi_action") return { content: [{ type: "text", text: JSON.stringify(await handleMultiAction(args)) }] };
+  if (name === "mab_vision") {
+    const shot = await executeOp("screenshot", { maxWidth: 720, quality: 55 });
+    const [ocrRes, sumRes] = await Promise.all([
+      executeOp("ocr", {}).catch(() => ({ ok: false, error: "ocr unavailable" })),
+      executeOp("screen-summary", { maxNodes: 140 }).catch(() => ({ ok: false, error: "summary unavailable" }))
+    ]);
+    return {
+      content: [
+        { type: "image", mimeType: "image/jpeg", data: shot.base64 },
+        { type: "text", text: JSON.stringify({ width: shot.width, height: shot.height, via: shot.via, ocr: ocrRes, summary: sumRes }) }
+      ]
+    };
+  }
   if (name === "mab_script") return { content: [{ type: "text", text: JSON.stringify(await handleScript(args)) }] };
   if (name === "mab_confirm") {
     const c = await consumeConfirmation(String(args.confId || ""));

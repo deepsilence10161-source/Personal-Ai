@@ -895,6 +895,7 @@ const MCP_TOOLS = [
   { name: "mab_screen_summary", description: "Compact screen state — fingerprint, foreground, node count, top clickable elements। Full tree के बजाय quick overview (cheapest state read)।", inputSchema: { type: "object", properties: { maxNodes: { type: "number" } } } },
   { name: "mab_screenshot", description: "वर्तमान स्क्रीन का JPEG स्क्रीनशॉट लें (बिना पॉपअप Accessibility या MediaProjection द्वारा)।", inputSchema: { type: "object", properties: { maxWidth: { type: "number" }, quality: { type: "number" } } } },
   { name: "mab_ocr", description: "स्क्रीन से टेक्स्ट निकालें (on-device OCR, ML Kit) — non-accessibility/canvas apps के लिए vision fallback।", inputSchema: { type: "object", properties: { maxWidth: { type: "number" } } } },
+  { name: "mab_vision", description: "Unified vision state — screenshot + OCR + screen summary एक ही call में (agent vision path, single round-trip)।", inputSchema: { type: "object", properties: { maxWidth: { type: "number" } } } },
   { name: "mab_tap", description: "स्क्रीन पर (x,y) पर टैप करें।", inputSchema: { type: "object", required: ["x", "y"], properties: { x: { type: "number" }, y: { type: "number" } } } },
   { name: "mab_tap_ref", description: "element को find se lewa hua stable ref पर टैप करें — UI बदलने पर भी accurate re-resolve (coordinates stale होने से बचाता है)।", inputSchema: { type: "object", required: ["ref"], properties: { ref: { type: "string" } } } },
   { name: "mab_double_tap", description: "स्क्रीन पर (x,y) पर डबल-टैप करें।", inputSchema: { type: "object", required: ["x", "y"], properties: { x: { type: "number" }, y: { type: "number" } } } },
@@ -1073,6 +1074,20 @@ async function callMcpTool(name: string, args: Record<string, unknown>) {
   }
   if (name === "mab_find_tap") return { content: [{ type: "text", text: JSON.stringify(await handleFindTap(args)) }] };
   if (name === "mab_multi_action") return { content: [{ type: "text", text: JSON.stringify(await handleMultiAction(args)) }] };
+  if (name === "mab_vision") {
+    // Unified vision state: screenshot + OCR + screen summary in one tool call
+    const shot = await executeOp("screenshot", { maxWidth: 720, quality: 55 });
+    const [ocrRes, sumRes] = await Promise.all([
+      executeOp("ocr", {}).catch(() => ({ ok: false, error: "ocr unavailable" })),
+      executeOp("screen-summary", { maxNodes: 140 }).catch(() => ({ ok: false, error: "summary unavailable" })),
+    ]);
+    return {
+      content: [
+        { type: "image", mimeType: "image/jpeg", data: shot.base64 },
+        { type: "text", text: JSON.stringify({ width: shot.width, height: shot.height, via: shot.via, ocr: ocrRes, summary: sumRes }) },
+      ],
+    };
+  }
   if (name === "mab_script") return { content: [{ type: "text", text: JSON.stringify(await handleScript(args)) }] };
   if (name === "mab_confirm") {
     const c = await consumeConfirmation(String(args.confId || ""));
