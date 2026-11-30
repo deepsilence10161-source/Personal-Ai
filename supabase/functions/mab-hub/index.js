@@ -202,7 +202,12 @@ async function ensureMacroBucket() {
     headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}`, "Content-Type": "application/json" },
     body: JSON.stringify({ id: MACRO_BUCKET, name: MACRO_BUCKET })
   });
-  if (r.ok || r.status === 409) macroBucketReady = true;
+  const txt = await r.text().catch(() => "");
+  if (r.ok || r.status === 409) {
+    macroBucketReady = true;
+    return;
+  }
+  throw new HubError(500, "STORAGE", `bucket create failed ${r.status}: ${txt.slice(0, 300)}`);
 }
 async function getDeviceRow() {
   const r = await dbRest("mab_devices?device_id=eq.default&select=*");
