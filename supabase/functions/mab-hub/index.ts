@@ -308,7 +308,7 @@ async function pruneStale() {
 
 // v2.4: in-memory last-screen element map per device, for screen-diff observation
 const lastScreenByDev = new Map<string, Map<string, Record<string, unknown>>>();
-async function saveScreenshot(data: string, width: number, height: number, via: string) {
+async function saveScreenshot(data: string, width: number, height: number, via: string, tree?: string, summary?: string) {
   await dbRest("mab_screen_cache", {
     method: "POST",
     headers: { Prefer: "return=minimal" },
@@ -318,6 +318,8 @@ async function saveScreenshot(data: string, width: number, height: number, via: 
       width: width || 0,
       height: height || 0,
       via: via || "a11y",
+      tree: tree || null,
+      summary: summary || null,
     }),
   });
 }
@@ -329,6 +331,25 @@ async function getLatestScreenshot() {
   if (!r.ok) return null;
   const rows = await r.json();
   return rows?.[0] || null;
+}
+
+/** v2.5.17: full live-screen cache — frame + ui-tree + summary. Zero device round-trip. */
+async function getLatestLiveScreen() {
+  const row = await getLatestScreenshot();
+  if (!row || !row.data) return null;
+  let tree: Record<string, unknown> | null = null;
+  let summary: Record<string, unknown> | null = null;
+  try { tree = row.tree ? JSON.parse(String(row.tree)) : null; } catch { tree = null; }
+  try { summary = row.summary ? JSON.parse(String(row.summary)) : null; } catch { summary = null; }
+  return {
+    base64: row.data,
+    width: row.width,
+    height: row.height,
+    via: row.via,
+    cachedAt: row.created_at,
+    tree,
+    summary,
+  };
 }
 
 function matchSensitive(pkg: string | null | undefined, op: string) {
@@ -1276,6 +1297,7 @@ const MCP_TOOLS = [
   { name: "mab_social_profiles", description: "Supported social apps ke element selectors + flow ki documentation do — agent ko pata chale ki kis app me kaun sa element use hoga (profiles refine-able hai)।", inputSchema: { type: "object", properties: {} } },
   { name: "mab_multi_op", description: "Device-side batch — nhiều op device पर एक ही कॉल में चलाएँ (hub round-trips के बजाय fastest path, tap+screen+tap एक साथ)।", inputSchema: { type: "object", required: ["steps"], properties: { steps: { type: "array" } } } },
   { name: "mab_screenshot_latest", description: "क्लाउड कैश से नवीनतम स्क्रीनशॉट तुरंत लें (live screen viewing — fastest path, कोई फोन round-trip नहीं)।", inputSchema: { type: "object", properties: {} } },
+  { name: "mab_live_screen", description: "पूरा live screen तुरंत — क्लाउड कैश से frame + ui-tree + summary एक साथ (ZERO device round-trip, perceive ka fastest path). Screenshot ki bajay iska use karein।", inputSchema: { type: "object", properties: {} } },
   { name: "mab_screen_push", description: "फोन से एक स्क्रीनशॉट क्लाउड कैश में डालें (device-side push, live viewer के लिए)।", inputSchema: { type: "object", required: ["base64"], properties: { base64: { type: "string" }, width: { type: "number" }, height: { type: "number" }, via: { type: "string" } } } },
   { name: "mab_notifications_dismiss", description: "किसी सूचना को dismissed (बंद) करें।", inputSchema: { type: "object", required: ["pkg"], properties: { pkg: { type: "string" }, title: { type: "string" } } } },
   { name: "mab_storage_stats", description: "फोन स्टोरेज का बॉटम-लाइन 🔍 (RAM, storage, free/total, MB/GB)।", inputSchema: { type: "object", properties: {} } },
@@ -1502,11 +1524,42 @@ async function callMcpTool(name: string, args: Record<string, unknown>) {
       ],
     };
   }
+  if (name === "mab_live_screen") {
+    // v2.5.17: zero-RTT full perception — frame + ui-tree + summary from cloud cache.
+    const live = await getLatestLiveScreen();
+    if (!live) {
+      throw new HubError(404, "NO_CACHE", "live screen cache खाली है — पहले mab_screen_stream start karein ya mab_screenshot चलाएँ");
+    }
+    return {
+      content: [
+        { type: "image", mimeType: "image/jpeg", data: live.base64 as string },
+        { type: "text", text: JSON.stringify({ width: live.width, height: live.height, via: live.via, cachedAt: live.cachedAt, tree: live.tree, summary: live.summary }) },
+      ],
+    };
+  }
   if (name === "mab_screen_push") {
     const b64 = String(args.base64 || "");
     if (!b64) throw new HubError(400, "VALIDATION", "base64 आवश्यक है");
     await saveScreenshot(b64, Number(args.width || 0), Number(args.height || 0), String(args.via || "a11y"));
     return { content: [{ type: "text", text: JSON.stringify({ pushed: true, width: args.width, height: args.height }) }] };
+  }
+
+  // v2.5.17: mab_observe cloud-first — if the live-screen cache is fresh (<2.5s), return it
+  // with ZERO device round-trip. Falls back to device dispatch only when cache is stale/empty.
+  if (name === "mab_observe") {
+    const live = await getLatestLiveScreen();
+    const ageMs = live?.cachedAt ? Date.now() - new Date(live.cachedAt).getTime() : 999999;
+    if (live && ageMs < 2500 && live.tree && live.summary) {
+      return {
+        content: [
+          { type: "image", mimeType: "image/jpeg", data: live.base64 as string },
+          { type: "text", text: JSON.stringify({ screenshot: { width: live.width, height: live.height, via: live.via, base64: live.base64 }, tree: live.tree, summary: live.summary, cached: true, cacheAgeMs: Math.round(ageMs) }) },
+        ],
+      };
+    }
+    // cache stale/empty — dispatch to device (1 RTT)
+    const out = await executeOp("observe", args);
+    return { content: [{ type: "text", text: JSON.stringify(out) }] };
   }
 
   const mapped = TOOL_TO_OP[name];
@@ -1681,7 +1734,10 @@ Deno.serve(async (req) => {
       const body = await req.json().catch(() => ({}));
       const b64 = String(body.base64 || "");
       if (!b64) return jsonRes({ ok: false, error: "base64 आवश्यक है" }, 400);
-      await saveScreenshot(b64, Number(body.width || 0), Number(body.height || 0), String(body.via || "a11y"));
+      await saveScreenshot(
+        b64, Number(body.width || 0), Number(body.height || 0), String(body.via || "a11y"),
+        String(body.tree || ""), String(body.summary || ""),
+      );
       return jsonRes({ ok: true, pushed: true, width: body.width, height: body.height });
     }
 

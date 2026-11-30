@@ -275,7 +275,7 @@ async function pruneStale() {
   ]);
 }
 const lastScreenByDev = /* @__PURE__ */ new Map();
-async function saveScreenshot(data, width, height, via) {
+async function saveScreenshot(data, width, height, via, tree, summary) {
   await dbRest("mab_screen_cache", {
     method: "POST",
     headers: { Prefer: "return=minimal" },
@@ -284,7 +284,9 @@ async function saveScreenshot(data, width, height, via) {
       data,
       width: width || 0,
       height: height || 0,
-      via: via || "a11y"
+      via: via || "a11y",
+      tree: tree || null,
+      summary: summary || null
     })
   });
 }
@@ -295,6 +297,31 @@ async function getLatestScreenshot() {
   if (!r.ok) return null;
   const rows = await r.json();
   return rows?.[0] || null;
+}
+async function getLatestLiveScreen() {
+  const row = await getLatestScreenshot();
+  if (!row || !row.data) return null;
+  let tree = null;
+  let summary = null;
+  try {
+    tree = row.tree ? JSON.parse(String(row.tree)) : null;
+  } catch {
+    tree = null;
+  }
+  try {
+    summary = row.summary ? JSON.parse(String(row.summary)) : null;
+  } catch {
+    summary = null;
+  }
+  return {
+    base64: row.data,
+    width: row.width,
+    height: row.height,
+    via: row.via,
+    cachedAt: row.created_at,
+    tree,
+    summary
+  };
 }
 function matchSensitive(pkg, op) {
   if (!pkg) return null;
@@ -1151,6 +1178,7 @@ const MCP_TOOLS = [
   { name: "mab_social_profiles", description: "Supported social apps ke element selectors + flow ki documentation do \u2014 agent ko pata chale ki kis app me kaun sa element use hoga (profiles refine-able hai)\u0964", inputSchema: { type: "object", properties: {} } },
   { name: "mab_multi_op", description: "Device-side batch \u2014 nhi\u1EC1u op device \u092A\u0930 \u090F\u0915 \u0939\u0940 \u0915\u0949\u0932 \u092E\u0947\u0902 \u091A\u0932\u093E\u090F\u0901 (hub round-trips \u0915\u0947 \u092C\u091C\u093E\u092F fastest path, tap+screen+tap \u090F\u0915 \u0938\u093E\u0925)\u0964", inputSchema: { type: "object", required: ["steps"], properties: { steps: { type: "array" } } } },
   { name: "mab_screenshot_latest", description: "\u0915\u094D\u0932\u093E\u0909\u0921 \u0915\u0948\u0936 \u0938\u0947 \u0928\u0935\u0940\u0928\u0924\u092E \u0938\u094D\u0915\u094D\u0930\u0940\u0928\u0936\u0949\u091F \u0924\u0941\u0930\u0902\u0924 \u0932\u0947\u0902 (live screen viewing \u2014 fastest path, \u0915\u094B\u0908 \u092B\u094B\u0928 round-trip \u0928\u0939\u0940\u0902)\u0964", inputSchema: { type: "object", properties: {} } },
+  { name: "mab_live_screen", description: "\u092A\u0942\u0930\u093E live screen \u0924\u0941\u0930\u0902\u0924 \u2014 \u0915\u094D\u0932\u093E\u0909\u0921 \u0915\u0948\u0936 \u0938\u0947 frame + ui-tree + summary \u090F\u0915 \u0938\u093E\u0925 (ZERO device round-trip, perceive ka fastest path). Screenshot ki bajay iska use karein\u0964", inputSchema: { type: "object", properties: {} } },
   { name: "mab_screen_push", description: "\u092B\u094B\u0928 \u0938\u0947 \u090F\u0915 \u0938\u094D\u0915\u094D\u0930\u0940\u0928\u0936\u0949\u091F \u0915\u094D\u0932\u093E\u0909\u0921 \u0915\u0948\u0936 \u092E\u0947\u0902 \u0921\u093E\u0932\u0947\u0902 (device-side push, live viewer \u0915\u0947 \u0932\u093F\u090F)\u0964", inputSchema: { type: "object", required: ["base64"], properties: { base64: { type: "string" }, width: { type: "number" }, height: { type: "number" }, via: { type: "string" } } } },
   { name: "mab_notifications_dismiss", description: "\u0915\u093F\u0938\u0940 \u0938\u0942\u091A\u0928\u093E \u0915\u094B dismissed (\u092C\u0902\u0926) \u0915\u0930\u0947\u0902\u0964", inputSchema: { type: "object", required: ["pkg"], properties: { pkg: { type: "string" }, title: { type: "string" } } } },
   { name: "mab_storage_stats", description: "\u092B\u094B\u0928 \u0938\u094D\u091F\u094B\u0930\u0947\u091C \u0915\u093E \u092C\u0949\u091F\u092E-\u0932\u093E\u0907\u0928 \u{1F50D} (RAM, storage, free/total, MB/GB)\u0964", inputSchema: { type: "object", properties: {} } },
@@ -1368,11 +1396,37 @@ async function callMcpTool(name, args) {
       ]
     };
   }
+  if (name === "mab_live_screen") {
+    const live = await getLatestLiveScreen();
+    if (!live) {
+      throw new HubError(404, "NO_CACHE", "live screen cache \u0916\u093E\u0932\u0940 \u0939\u0948 \u2014 \u092A\u0939\u0932\u0947 mab_screen_stream start karein ya mab_screenshot \u091A\u0932\u093E\u090F\u0901");
+    }
+    return {
+      content: [
+        { type: "image", mimeType: "image/jpeg", data: live.base64 },
+        { type: "text", text: JSON.stringify({ width: live.width, height: live.height, via: live.via, cachedAt: live.cachedAt, tree: live.tree, summary: live.summary }) }
+      ]
+    };
+  }
   if (name === "mab_screen_push") {
     const b64 = String(args.base64 || "");
     if (!b64) throw new HubError(400, "VALIDATION", "base64 \u0906\u0935\u0936\u094D\u092F\u0915 \u0939\u0948");
     await saveScreenshot(b64, Number(args.width || 0), Number(args.height || 0), String(args.via || "a11y"));
     return { content: [{ type: "text", text: JSON.stringify({ pushed: true, width: args.width, height: args.height }) }] };
+  }
+  if (name === "mab_observe") {
+    const live = await getLatestLiveScreen();
+    const ageMs = live?.cachedAt ? Date.now() - new Date(live.cachedAt).getTime() : 999999;
+    if (live && ageMs < 2500 && live.tree && live.summary) {
+      return {
+        content: [
+          { type: "image", mimeType: "image/jpeg", data: live.base64 },
+          { type: "text", text: JSON.stringify({ screenshot: { width: live.width, height: live.height, via: live.via, base64: live.base64 }, tree: live.tree, summary: live.summary, cached: true, cacheAgeMs: Math.round(ageMs) }) }
+        ]
+      };
+    }
+    const out2 = await executeOp("observe", args);
+    return { content: [{ type: "text", text: JSON.stringify(out2) }] };
   }
   const mapped = TOOL_TO_OP[name];
   if (!mapped) throw new HubError(400, "UNKNOWN_TOOL", `\u0905\u091C\u094D\u091E\u093E\u0924 \u091F\u0942\u0932: ${name}`);
@@ -1521,7 +1575,14 @@ Deno.serve(async (req) => {
       const body = await req.json().catch(() => ({}));
       const b64 = String(body.base64 || "");
       if (!b64) return jsonRes({ ok: false, error: "base64 \u0906\u0935\u0936\u094D\u092F\u0915 \u0939\u0948" }, 400);
-      await saveScreenshot(b64, Number(body.width || 0), Number(body.height || 0), String(body.via || "a11y"));
+      await saveScreenshot(
+        b64,
+        Number(body.width || 0),
+        Number(body.height || 0),
+        String(body.via || "a11y"),
+        String(body.tree || ""),
+        String(body.summary || "")
+      );
       return jsonRes({ ok: true, pushed: true, width: body.width, height: body.height });
     }
     if (req.method === "POST" && rawPath === "/v1/confirm") {

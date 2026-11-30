@@ -748,6 +748,32 @@ class NodeBridgeService : Service() {
         }
     }
 
+    /** v2.5.17: push the FULL live screen (frame + ui-tree + summary) to cloud in one call.
+     *  The hub caches all three, so the agent can perceive the whole world-state with ZERO
+     *  device round-trips (mab_live_screen). This is the "live screen, not screenshot" path. */
+    fun pushLiveScreenToCloud(shot: JSONObject, tree: JSONObject, summary: JSONObject) {
+        val b64 = shot.optString("base64")
+        if (b64.isBlank()) return
+        workerPool.execute {
+            try {
+                val hub = buildHubUrl()
+                val payload = JSONObject()
+                    .put("base64", b64)
+                    .put("width", shot.optInt("width", 0))
+                    .put("height", shot.optInt("height", 0))
+                    .put("via", shot.optString("via", "a11y"))
+                    .put("tree", tree.toString())
+                    .put("summary", summary.toString())
+                val req = Request.Builder()
+                    .url("$hub/v1/screen/push")
+                    .header("Authorization", "Bearer ${SettingsRepository.appToken()}")
+                    .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+                apiHttp.newCall(req).execute().close()
+            } catch (_: Exception) {}
+        }
+    }
+
     fun sendForeground(pkg: String) {
         // केवल जब मुख्य पैकेज बदले, हल्के रूप में सिंक करें
         if (pkg.isNotBlank()) {

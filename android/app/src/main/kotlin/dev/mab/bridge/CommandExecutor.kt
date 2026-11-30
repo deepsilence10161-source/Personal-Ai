@@ -310,7 +310,7 @@ object CommandExecutor {
                 args.optBoolean("exact", false),
                 args.optString("direction", "down"),
                 args.optInt("maxScrolls", 8),
-                args.optLong("settleMs", 1200L),
+                args.optLong("settleMs", 500L),
             )
             "find-tap" -> return a11y().findTap(
                 args.optString("text", null), args.optString("desc", null),
@@ -1024,7 +1024,11 @@ object CommandExecutor {
                             synchronized(streamLock) {
                                 if (hash != streamLastHash) {
                                     streamLastHash = hash
-                                    NodeBridgeService.getInstance()?.pushScreenshotToCloud(shot)
+                                    // v2.5.17: push frame + ui-tree + summary together so the agent
+                                    // can perceive the FULL world-state from cloud cache (0 RTT).
+                                    val tree = a11yOrNull()?.uiTree(200, 20) ?: JSONObject().put("nodes", JSONArray())
+                                    val sum = screenSummary(80)
+                                    NodeBridgeService.getInstance()?.pushLiveScreenToCloud(shot, tree, sum)
                                 }
                             }
                         }
@@ -1132,7 +1136,7 @@ object CommandExecutor {
             "double-tap" -> a11y().gestureDoubleTap(x, y)
             else -> a11y().gestureTap(x, y) // tap (default)
         }
-        try { Thread.sleep(args.optLong("settleMs", 1500L).coerceIn(0L, 4000L)) } catch (_: Exception) {}
+        try { Thread.sleep(args.optLong("settleMs", 500L).coerceIn(0L, 4000L)) } catch (_: Exception) {}
         val summary = screenSummary(120)
         return JSONObject()
             .put("ok", ok)
@@ -1207,7 +1211,7 @@ object CommandExecutor {
         }
 
         // settle + verify locally (screenshot + summary in the same call)
-        try { Thread.sleep(args.optLong("settleMs", 1500L).coerceIn(0L, 4000L)) } catch (_: Exception) {}
+        try { Thread.sleep(args.optLong("settleMs", 500L).coerceIn(0L, 4000L)) } catch (_: Exception) {}
         val summary = screenSummary(args.optInt("maxNodes", 120))
         var shotBase64: String? = null
         var shotW = 0; var shotH = 0
@@ -1359,7 +1363,7 @@ object CommandExecutor {
             args.optString("targetId", null), args.optString("targetClass", null),
             args.optBoolean("exact", false)
         )
-        try { Thread.sleep(args.optLong("settleMs", 800L).coerceIn(0L, 3000L)) } catch (_: Exception) {}
+        try { Thread.sleep(args.optLong("settleMs", 400L).coerceIn(0L, 3000L)) } catch (_: Exception) {}
         // verify: re-read the element and check the text landed
         val verify = a.elementInfo(
             args.optString("targetText", null), args.optString("targetDesc", null),
