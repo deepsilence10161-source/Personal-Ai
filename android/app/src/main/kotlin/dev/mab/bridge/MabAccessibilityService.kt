@@ -17,7 +17,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.os.Handler
-import android.os.Looper
+import android.os.HandlerThread
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -47,13 +47,11 @@ class MabAccessibilityService : AccessibilityService() {
     // a ~200ms fixed stall per tap (the auto-mobile #6445 finding). Routing the callback to a
     // background HandlerThread unblocks the main looper so taps/gestures fire back-to-back with
     // no per-gesture tax — the single biggest win for small/rapid tasks.
-    private val gestureThread = object : Thread("mab-gesture-dispatch") {}
-    @Volatile private var gestureHandler: Handler? = null
-    init {
-        gestureThread.isDaemon = true
-        gestureThread.start()
-        gestureHandler = Handler(gestureThread.looper)
+    private val gestureThread = HandlerThread("mab-gesture-dispatch").apply {
+        isDaemon = true
+        start()
     }
+    private val gestureHandler = Handler(gestureThread.looper)
 
     override fun onServiceConnected() {
         super.onServiceConnected()
