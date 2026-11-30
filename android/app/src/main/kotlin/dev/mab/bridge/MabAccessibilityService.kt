@@ -621,6 +621,42 @@ class MabAccessibilityService : AccessibilityService() {
             ))
     }
 
+    /** v2.5: smart-tap — find element, auto-scroll to locate it if off-screen, tap, settle, verify.
+     *  Handles long lists/feeds where the target is below the fold (no manual scroll-then-tap). */
+    fun smartTap(
+        text: String?, desc: String?, id: String?, className: String?,
+        exact: Boolean, direction: String, maxScrolls: Int, settleMs: Long
+    ): JSONObject {
+        var info = elementInfo(text, desc, id, className, exact)
+        var scrolls = 0
+        val max = maxScrolls.coerceIn(0, 12)
+        while (info == null && scrolls < max) {
+            scrollGesture(direction)
+            try { Thread.sleep(280) } catch (_: Exception) {}
+            info = elementInfo(text, desc, id, className, exact)
+            scrolls++
+        }
+        if (info == null) {
+            return JSONObject().put("tapped", false).put("scrolls", scrolls)
+                .put("error", "element found न हुई $scrolls scrolls के बाद")
+        }
+        val x = info.getInt("x"); val y = info.getInt("y")
+        val ok = gestureTap(x, y)
+        try { Thread.sleep(settleMs.coerceIn(0L, 3000L)) } catch (_: Exception) {}
+        invalidateTree()
+        return JSONObject()
+            .put("tapped", ok)
+            .put("scrolls", scrolls)
+            .put("x", x).put("y", y)
+            .put("label", info.optString("text", "").take(80))
+            .put("ref", elementRef(
+                info.optString("text", "").ifEmpty { null },
+                info.optString("desc", "").ifEmpty { null },
+                info.optString("id", "").ifEmpty { null },
+                info.optString("class", "").ifEmpty { null }
+            ))
+    }
+
     private fun dfsFast(node: AccessibilityNodeInfo, arr: JSONArray, max: Int, depth: Int) {
         if (arr.length() >= max || depth > 40) return
         // Skip invisible subtrees — the biggest traversal win on busy screens

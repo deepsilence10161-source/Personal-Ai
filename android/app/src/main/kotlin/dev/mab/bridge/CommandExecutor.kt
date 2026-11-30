@@ -295,6 +295,14 @@ object CommandExecutor {
                 args.optString("id", null), args.optString("class", null),
                 args.optBoolean("exact", false), args.optLong("timeoutMs", 5000L)
             )
+            "smart-tap" -> return a11y().smartTap(
+                args.optString("text", null), args.optString("desc", null),
+                args.optString("id", null), args.optString("class", null),
+                args.optBoolean("exact", false),
+                args.optString("direction", "down"),
+                args.optInt("maxScrolls", 8),
+                args.optLong("settleMs", 1200L),
+            )
             "find-tap" -> return a11y().findTap(
                 args.optString("text", null), args.optString("desc", null),
                 args.optString("id", null), args.optString("class", null),
