@@ -62,6 +62,7 @@ const OP_LEVELS: Record<string, number> = {
   "find-all-elements": 1,
   // L2: Screen/device modifications
   tap: 2,
+  "tap-ref": 2,
   "double-tap": 2,
   "long-press": 2,
   swipe: 2,
