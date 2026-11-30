@@ -384,6 +384,18 @@ object CommandExecutor {
         if (op == "ui-tree") {
             return a11y().uiTree(args.optInt("maxNodes", 300), args.optInt("maxDepth", 25))
         }
+        if (op == "observe") {
+            // v2.5: complete "see" in ONE device call — screenshot + nested ui-tree + summary
+            val maxW = args.optInt("maxWidth", 720)
+            val qual = args.optInt("quality", 50)
+            val shot = ScreenCapture.latestJson() ?: ScreenCapture.grab(maxW, qual)
+            val tree = a11y().uiTree(args.optInt("maxNodes", 300), args.optInt("maxDepth", 20))
+            val sum = screenSummary(120)
+            return JSONObject()
+                .put("screenshot", shot)
+                .put("tree", tree)
+                .put("summary", sum)
+        }
 
         // शेष सभी UI/स्पर्श क्रियाएँ Accessibility से चलती हैं
         val a = a11y()
