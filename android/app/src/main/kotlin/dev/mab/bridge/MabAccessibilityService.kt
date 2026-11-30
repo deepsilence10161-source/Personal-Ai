@@ -1047,6 +1047,105 @@ class MabAccessibilityService : AccessibilityService() {
             .put("y", (rect.top + rect.bottom) / 2)
     }
 
+    /** Build an element-info JSONObject from a raw node (shared by social resolvers). */
+    private fun nodeToInfo(node: AccessibilityNodeInfo): JSONObject {
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        val o = JSONObject()
+        o.put("x", (rect.left + rect.right) / 2)
+        o.put("y", (rect.top + rect.bottom) / 2)
+        o.put("bounds", "[${rect.left},${rect.top}][${rect.right},${rect.bottom}]")
+        node.text?.let { o.put("text", if (node.isPassword) "•••" else it.toString().take(120)) }
+        node.contentDescription?.let { o.put("desc", it.toString().take(120)) }
+        node.viewIdResourceName?.let { o.put("id", it.substringAfter('/')) }
+        node.className?.let { o.put("class", it.toString().substringAfterLast('.')) }
+        o.put("clickable", node.isClickable)
+        o.put("editable", node.isEditable)
+        return o
+    }
+
+    /** v2.5.16: first visible editable node — robust fallback for a social message field. */
+    fun firstEditable(): JSONObject? {
+        val node = findEditable(appRoot(), 0) ?: return null
+        return nodeToInfo(node)
+    }
+
+    /** v2.5.16: clickable icon in the bottom-right region — robust fallback for a send button. */
+    fun bottomRightClickable(): JSONObject? {
+        val root = appRoot() ?: return null
+        val w = displayWidth(); val h = displayHeight()
+        var best: AccessibilityNodeInfo? = null
+        var bestDist = Double.MAX_VALUE
+        fun walk(n: AccessibilityNodeInfo?, depth: Int) {
+            if (n == null || depth > 40) return
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            if (r.isEmpty()) {
+                for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+                return
+            }
+            if (n.isClickable && !n.isEditable) {
+                val cx = (r.left + r.right) / 2
+                val cy = (r.top + r.bottom) / 2
+                if (cx > w * 0.5 && cy > h * 0.55) {
+                    val dx = cx - w * 0.92
+                    val dy = cy - h * 0.93
+                    val dist = dx * dx + dy * dy
+                    if (dist < bestDist) { bestDist = dist; best = n }
+                }
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+        }
+        walk(root, 0)
+        return best?.let { nodeToInfo(it) }
+    }
+
+    /** v2.5.16: set text on the first visible editable (instant) — robust type fallback. */
+    fun typeFirstEditable(text: String, mode: String): JSONObject {
+        val node = findEditable(appRoot(), 0)
+            ?: throw CommandExecutor.OpException("NOT_FOUND", "no editable field visible")
+        val existing = node.text?.toString() ?: ""
+        val newText = if (mode == "append") existing + text else text
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, newText)
+        }
+        val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        if (ok) invalidateTree()
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        return JSONObject()
+            .put("typed", ok).put("text", newText)
+            .put("x", (rect.left + rect.right) / 2).put("y", (rect.top + rect.bottom) / 2)
+    }
+
+    /** v2.5.16: chunked typing into the first visible editable (human-like fallback). */
+    fun typeChunkedFirstEditable(text: String, chunkSize: Int, minDelayMs: Long, maxDelayMs: Long): JSONObject {
+        val node = findEditable(appRoot(), 0)
+            ?: throw CommandExecutor.OpException("NOT_FOUND", "no editable field visible")
+        val size = chunkSize.coerceIn(1, 12)
+        val lo = minDelayMs.coerceAtLeast(20L); val hi = maxDelayMs.coerceAtLeast(lo)
+        var acc = ""; var chunks = 0; var i = 0
+        while (i < text.length) {
+            val end = (i + size).coerceAtMost(text.length)
+            acc = acc + text.substring(i, end)
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, acc)
+            }
+            node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            chunks++; i = end
+            if (i < text.length) {
+                val d = lo + (Math.random() * (hi - lo)).toLong()
+                try { Thread.sleep(d) } catch (_: Exception) {}
+            }
+        }
+        invalidateTree()
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        return JSONObject()
+            .put("typed", true).put("text", acc).put("chunks", chunks)
+            .put("x", (rect.left + rect.right) / 2).put("y", (rect.top + rect.bottom) / 2)
+    }
+
     fun scrollToElement(direction: String, text: String?, desc: String?, id: String?, className: String?, exact: Boolean, maxScrolls: Int): JSONObject {
         for (i in 0..maxScrolls) {
             val m = elementInfo(text, desc, id, className, exact)

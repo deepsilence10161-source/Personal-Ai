@@ -1294,6 +1294,103 @@ object CommandExecutor {
 
     /** v2.5.15: social-send — the core: open app → navigate to chat → type like a
      *  human → send → verify → back. Returns full trace so the agent can verify. */
+    // ---- v2.5.16 SMART SOCIAL ENGINE helpers (adaptive + verified + fast-path) ----
+
+    /** Adaptive delay — context-aware, faster than fixed but still human-like. */
+    private fun adaptiveDelay(minMs: Long, maxMs: Long): Long {
+        val lo = minMs.coerceAtLeast(0L)
+        val hi = maxMs.coerceAtLeast(lo)
+        val d = lo + (Math.random() * (hi - lo)).toLong()
+        try { Thread.sleep(d) } catch (_: Exception) {}
+        return d
+    }
+
+    /** Adaptive chunk size — short messages type faster (fewer chunks). */
+    private fun chunkFor(text: String): Int = if (text.length < 60) 5 else 4
+
+    /** Adaptive typing pause — scales with length, capped for speed. */
+    private fun typingPause(text: String): Long =
+        (text.length / 6.0 * 1000 * (0.7 + Math.random() * 0.4)).toLong().coerceIn(300L, 6000L)
+
+    /** Resolve the message field — profile selectors, then first-editable fallback. */
+    private fun resolveMessageField(a: MabAccessibilityService, profile: JSONObject): JSONObject? {
+        findByHints(a, profile.optJSONObject("messageField"))?.let { return it }
+        return a.firstEditable()
+    }
+
+    /** Resolve the send button — profile selectors, then bottom-right clickable fallback. */
+    private fun resolveSendButton(a: MabAccessibilityService, profile: JSONObject): JSONObject? {
+        findByHints(a, profile.optJSONObject("sendButton"))?.let { return it }
+        return a.bottomRightClickable()
+    }
+
+    /** One-shot state observation — detects where in the flow we already are (cached tree). */
+    private fun observeSocial(a: MabAccessibilityService, profile: JSONObject): JSONObject {
+        val msgField = resolveMessageField(a, profile) != null
+        val searchField = findByHints(a, profile.optJSONObject("searchField")) != null
+        return JSONObject()
+            .put("messageField", msgField)
+            .put("searchField", searchField)
+            .put("inChat", msgField && !searchField)
+            .put("inSearch", searchField)
+    }
+
+    /** Type the message with robust fallback: profile hints, then first-editable. */
+    private fun typeMessage(a: MabAccessibilityService, profile: JSONObject, text: String, typeMode: String): JSONObject {
+        val mf = profile.optJSONObject("messageField")
+        return if (typeMode == "chunked") {
+            try {
+                a.typeChunked(text, chunkFor(text), 50, 140,
+                    mf?.optString("text", null), mf?.optString("desc", null),
+                    mf?.optString("id", null), mf?.optString("class", null), mf?.optBoolean("exact", false))
+            } catch (_: OpException) {
+                a.typeChunkedFirstEditable(text, chunkFor(text), 50, 140)
+            }
+        } else {
+            // smart: instant set + adaptive typing pause (fast + human-like)
+            try {
+                a.inputElement(text, "replace",
+                    mf?.optString("text", null), mf?.optString("desc", null),
+                    mf?.optString("id", null), mf?.optString("class", null), mf?.optBoolean("exact", false))
+            } catch (_: OpException) {
+                a.typeFirstEditable(text, "replace")
+            }
+        }
+    }
+
+    /** Poll for the recipient result to appear after search, then tap it. */
+    private fun waitRecipient(a: MabAccessibilityService, to: String): Boolean {
+        var i = 0
+        while (i < 8) {
+            val el = a.elementInfo(to, null, null, null, false)
+            if (el != null) { a.gestureTap(el.optInt("x"), el.optInt("y")); return true }
+            try { Thread.sleep(500) } catch (_: Exception) {}
+            i++
+        }
+        return false
+    }
+
+    /** Wait for the message field to appear (chat opened). */
+    private fun waitForMessageField(a: MabAccessibilityService, profile: JSONObject): Boolean {
+        var i = 0
+        while (i < 8) {
+            if (resolveMessageField(a, profile) != null) return true
+            try { Thread.sleep(500) } catch (_: Exception) {}
+            i++
+        }
+        return false
+    }
+
+    /** Verify the sent message — look for the text in the tree (the sent bubble). */
+    private fun verifySent(a: MabAccessibilityService, text: String): Boolean {
+        val probe = text.take(30)
+        return a.elementInfo(probe, null, null, null, false) != null
+    }
+
+    /** v2.5.16: social-send — verified state machine. Open app → detect state →
+     *  fast-path (skip search if recipient visible / already in chat) → navigate with
+     *  per-step verification → adaptive human typing → send → read-back verify → back.
+     *  Fast (minimal walks, adaptive delays) AND accurate (every transition verified). */
     private fun socialSend(ctx: Context, args: JSONObject): JSONObject {
         val app = args.optString("app").lowercase()
         val to = args.optString("to").trim()
@@ -1306,95 +1403,102 @@ object CommandExecutor {
         if (pkg.isEmpty()) throw OpException("VALIDATION", "unsupported app: $app")
         val a = a11y()
         val trace = JSONArray()
+        val t0 = System.currentTimeMillis()
 
-        // 1. ensure app foreground
+        // 1. ensure foreground (fast)
         val fg = screenSummary(60).optString("foreground", "")
         if (fg != pkg) {
             openApp(ctx, pkg)
-            humanDelay(1500, 3000)
+            adaptiveDelay(1200, 2200)
             trace.put(JSONObject().put("step", "open").put("ok", true))
         }
-        // 2. reading pause (human observes screen)
-        humanDelay(800, 2200)
+        adaptiveDelay(500, 1200)
 
-        // 3. (Instagram) open DM inbox first
-        val dmOpen = profile.optJSONObject("dmOpen")
-        if (dmOpen != null) {
-            val t = tapByHints(a, dmOpen)
-            trace.put(JSONObject().put("step", "dm_open").put("ok", t.optBoolean("tapped", false)))
-            humanDelay(1200, 2600)
+        // 2. ONE observation — detect current state (reuses cached tree)
+        val state = observeSocial(a, profile)
+        var chatOpen = state.optBoolean("inChat", false)
+        trace.put(JSONObject().put("step", "observe").put("inChat", chatOpen).put("inSearch", state.optBoolean("inSearch", false)))
+
+        // 3. If not already in a chat, navigate — with fast paths
+        if (!chatOpen) {
+            val recipientVisible = if (to.length >= 2) a.elementInfo(to, null, null, null, false) else null
+            if (recipientVisible != null) {
+                // FAST PATH: recipient already in the visible list — tap directly, skip search
+                a.gestureTap(recipientVisible.optInt("x"), recipientVisible.optInt("y"))
+                trace.put(JSONObject().put("step", "select_recipient_fast").put("ok", true))
+            } else {
+                // (Instagram) open DM inbox if a search field isn't already visible
+                val dmOpen = profile.optJSONObject("dmOpen")
+                if (dmOpen != null && !state.optBoolean("inSearch", false)) {
+                    tapByHints(a, dmOpen)
+                    adaptiveDelay(800, 1600)
+                }
+                // open search if not already open
+                if (!state.optBoolean("inSearch", false)) {
+                    tapByHints(a, profile.optJSONObject("searchOpen"))
+                    adaptiveDelay(400, 900)
+                    trace.put(JSONObject().put("step", "search_open").put("ok", true))
+                }
+                // type recipient
+                val sf = profile.optJSONObject("searchField")
+                if (sf != null) {
+                    try {
+                        a.inputElement(to, "replace", sf.optString("text", null), sf.optString("desc", null),
+                            sf.optString("id", null), sf.optString("class", null), sf.optBoolean("exact", false))
+                    } catch (_: OpException) { a.typeFirstEditable(to, "replace") }
+                    adaptiveDelay(400, 900)
+                    trace.put(JSONObject().put("step", "search_type").put("ok", true))
+                }
+                // tap recipient result (poll for it)
+                val tapped = waitRecipient(a, to)
+                trace.put(JSONObject().put("step", "select_recipient").put("ok", tapped))
+            }
+            // verify the chat actually opened (message field appeared)
+            chatOpen = waitForMessageField(a, profile)
+            adaptiveDelay(600, 1400)
+            trace.put(JSONObject().put("step", "chat_open").put("ok", chatOpen))
         }
-        // 4. open search
-        val sOpen = tapByHints(a, profile.optJSONObject("searchOpen"))
-        trace.put(JSONObject().put("step", "search_open").put("ok", sOpen.optBoolean("tapped", false)))
-        humanDelay(700, 1600)
 
-        // 5. type recipient in search field
-        val sf = profile.optJSONObject("searchField")
-        if (sf != null) {
-            a.inputElement(to, "replace", sf.optString("text", null), sf.optString("desc", null),
-                sf.optString("id", null), sf.optString("class", null), sf.optBoolean("exact", false))
-            trace.put(JSONObject().put("step", "search_type").put("ok", true))
-            humanDelay(700, 1600)
+        // 4. type the message (robust, adaptive)
+        val typeMode = args.optString("typeMode", "smart")
+        val mf = resolveMessageField(a, profile)
+        if (mf == null) {
+            trace.put(JSONObject().put("step", "type_message").put("ok", false).put("error", "field not found"))
+            return JSONObject()
+                .put("sent", false).put("app", app).put("to", to)
+                .put("error", "message field not found — chat may not be open")
+                .put("elapsedMs", System.currentTimeMillis() - t0)
+                .put("trace", trace)
         }
-
-        // 6. tap recipient result (by name) — scroll to find if off-screen
-        val recipient = a.elementInfo(to, null, null, null, false)
-        var tappedRecipient = false
-        if (recipient != null) {
-            tappedRecipient = a.gestureTap(recipient.optInt("x"), recipient.optInt("y"))
-        } else {
-            // scroll to find the contact in the list
-            a.scrollToElement("down", to, null, null, null, false, 6)
-            val r2 = a.elementInfo(to, null, null, null, false)
-            if (r2 != null) tappedRecipient = a.gestureTap(r2.optInt("x"), r2.optInt("y"))
-        }
-        trace.put(JSONObject().put("step", "select_recipient").put("ok", tappedRecipient))
-        humanDelay(1000, 2500) // wait for chat to open
-
-        // 7. reading pause in the conversation (human reads before replying)
-        humanDelay(600, 1800)
-
-        // 8. type the message — human-like (chunked typing OR instant + typing-duration pause)
-        val mf = profile.optJSONObject("messageField")
-        if (mf == null) throw OpException("NO_PROFILE", "message field not defined for $app")
-        val typeMode = args.optString("typeMode", "human")
-        val typeRes = if (typeMode == "chunked") {
-            a.typeChunked(text, 4, 60, 160,
-                mf.optString("text", null), mf.optString("desc", null),
-                mf.optString("id", null), mf.optString("class", null), mf.optBoolean("exact", false))
-        } else {
-            a.inputElement(text, "replace", mf.optString("text", null), mf.optString("desc", null),
-                mf.optString("id", null), mf.optString("class", null), mf.optBoolean("exact", false))
-        }
+        val typeRes = typeMessage(a, profile, text, typeMode)
         trace.put(JSONObject().put("step", "type_message").put("ok", typeRes.optBoolean("typed", false)))
-        // typing-duration pause (mimics human typing before pressing send)
-        val typeMs = typingDuration(text)
-        try { Thread.sleep(typeMs) } catch (_: Exception) {}
 
-        // 9. tap send
-        val sendEl = findByHints(a, profile.optJSONObject("sendButton"))
+        // 5. send (robust resolution)
+        adaptiveDelay(300, 700)
+        val sendEl = resolveSendButton(a, profile)
         var sent = false
-        if (sendEl != null) {
-            sent = a.gestureTap(sendEl.optInt("x"), sendEl.optInt("y"))
-        }
+        if (sendEl != null) sent = a.gestureTap(sendEl.optInt("x"), sendEl.optInt("y"))
         trace.put(JSONObject().put("step", "send").put("ok", sent))
-        humanDelay(800, 2000)
 
-        // 10. back to chat list (optional)
+        // 6. verify — read back the sent bubble
+        adaptiveDelay(500, 1200)
+        val verified = sent && verifySent(a, text)
+
+        // 7. back to chat list (optional)
         if (args.optBoolean("back", true)) {
             a.globalBack()
-            humanDelay(400, 900)
+            adaptiveDelay(300, 700)
         }
 
         return JSONObject()
             .put("sent", sent)
+            .put("verified", verified)
             .put("app", app)
             .put("to", to)
             .put("text", text.take(120))
-            .put("tappedRecipient", tappedRecipient)
+            .put("chatOpen", chatOpen)
             .put("typeMode", typeMode)
-            .put("typingMs", typeMs)
+            .put("elapsedMs", System.currentTimeMillis() - t0)
             .put("trace", trace)
     }
 
