@@ -721,14 +721,29 @@ async function handleAct(args: Record<string, unknown>) {
   const hasCoords = typeof args.x === "number" && typeof args.y === "number";
 
   let pre: Record<string, unknown>;
+  const dur = Number(args.durationMs || 600);
   if (action === "input" || action === "type") {
     if (!actionText) throw new HubError(400, "VALIDATION", "input action के लिए actionText आवश्यक है");
     if (hasSel) await executeOp("tap-element", sel);
     pre = await executeOp("type", { text: actionText, mode: String(args.mode || "replace") });
   } else if (action === "long-press") {
     pre = hasSel
-      ? await executeOp("long-press-element", { ...sel, durationMs: Number(args.durationMs || 600) })
-      : await executeOp("long-press", { x: Number(args.x), y: Number(args.y), durationMs: Number(args.durationMs || 600) });
+      ? await executeOp("long-press-element", { ...sel, durationMs: dur })
+      : await executeOp("long-press", { x: Number(args.x), y: Number(args.y), durationMs: dur });
+  } else if (action === "double-tap") {
+    pre = hasSel
+      ? await executeOp("double-tap-element", sel)
+      : await executeOp("double-tap", { x: Number(args.x), y: Number(args.y) });
+  } else if (action === "swipe") {
+    pre = hasSel
+      ? await executeOp("swipe-element", { ...sel, x2: Number(args.x2), y2: Number(args.y2), durationMs: dur })
+      : await executeOp("swipe", { x1: Number(args.x1), y1: Number(args.y1), x2: Number(args.x2), y2: Number(args.y2), durationMs: dur });
+  } else if (action === "toggle") {
+    pre = await executeOp("toggle", { ...sel, to: args.to ? String(args.to) : undefined });
+  } else if (action === "copy") {
+    pre = await executeOp("copy-element-text", sel);
+  } else if (action === "scroll-to") {
+    pre = await executeOp("scroll-to-element", { ...sel, direction: String(args.direction || "down"), maxScrolls: Number(args.maxScrolls || 20) });
   } else if (action === "scroll") {
     pre = await executeOp("scroll", { direction: String(args.direction || "down") });
   } else if (action === "paste") {
@@ -1063,7 +1078,7 @@ const MCP_TOOLS = [
   { name: "mab_clipboard_write", description: "क्लिपबोर्ड में टेक्स्ट लिखें।", inputSchema: { type: "object", required: ["text"], properties: { text: { type: "string" } } } },
   { name: "mab_copy_element_text", description: "A11y tree से element tìm kar uske text को clipboard में copy करें (agent data extraction)।", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" } } } },
   { name: "mab_multi_action", description: "एक ही कॉल में 1–10 क्रमबद्ध क्रियाएँ चलाएँ।", inputSchema: { type: "object", required: ["steps"], properties: { steps: { type: "array" }, continueOnError: { type: "boolean" } } } },
-  { name: "mab_act", description: "Agent act+verify primitive — element resolve kar action (tap/input/long-press/scroll/paste) करो, settle करो, और verification snapshot (summary + screenshot) एक्क ही round-trip में वापस पाओ।", inputSchema: { type: "object", properties: { action: { type: "string", enum: ["tap", "input", "long-press", "scroll", "paste"] }, text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, x: { type: "number" }, y: { type: "number" }, actionText: { type: "string" }, mode: { type: "string" }, direction: { type: "string" }, durationMs: { type: "number" }, settleMs: { type: "number" }, verify: { type: "boolean" } } } },
+  { name: "mab_act", description: "Universal element-action primitive — tap/input/long-press/double-tap/swipe/toggle/copy/scroll-to/paste (element ya coords पर), settle, verification snapshot (summary + screenshot) एक्क ही round-trip में।", inputSchema: { type: "object", properties: { action: { type: "string", enum: ["tap", "input", "long-press", "double-tap", "swipe", "toggle", "copy", "scroll-to", "scroll", "paste"] }, text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, x: { type: "number" }, y: { type: "number" }, x1: { type: "number" }, y1: { type: "number" }, x2: { type: "number" }, y2: { type: "number" }, actionText: { type: "string" }, mode: { type: "string" }, to: { type: "string" }, direction: { type: "string" }, maxScrolls: { type: "number" }, durationMs: { type: "number" }, settleMs: { type: "number" }, verify: { type: "boolean" } } } },
   { name: "mab_wait_for", description: "condition true hone तक poll करो — text/element appear, screen change, ya text clear। Agent का 'ready ho jao' primitive।", inputSchema: { type: "object", required: ["condition"], properties: { condition: { type: "string", enum: ["text", "element", "change", "clear"] }, text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, timeoutMs: { type: "number" }, pollMs: { type: "number" } } } },
   { name: "mab_navigate", description: "App ko friendly name ya package se open करो, settle करो, aur loaded state (summary) verify करो।", inputSchema: { type: "object", required: ["app"], properties: { app: { type: "string" } } } },
   { name: "mab_status", description: "Self-diagnostic — device health, battery, a11y, foreground, version एक ही call में (agent apni readiness check kare)।", inputSchema: { type: "object", properties: {} } },

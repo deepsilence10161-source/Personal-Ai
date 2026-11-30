@@ -633,12 +633,23 @@ async function handleAct(args) {
   const hasSel = !!(text || desc || id);
   const hasCoords = typeof args.x === "number" && typeof args.y === "number";
   let pre;
+  const dur = Number(args.durationMs || 600);
   if (action === "input" || action === "type") {
     if (!actionText) throw new HubError(400, "VALIDATION", "input action \u0915\u0947 \u0932\u093F\u090F actionText \u0906\u0935\u0936\u094D\u092F\u0915 \u0939\u0948");
     if (hasSel) await executeOp("tap-element", sel);
     pre = await executeOp("type", { text: actionText, mode: String(args.mode || "replace") });
   } else if (action === "long-press") {
-    pre = hasSel ? await executeOp("long-press-element", { ...sel, durationMs: Number(args.durationMs || 600) }) : await executeOp("long-press", { x: Number(args.x), y: Number(args.y), durationMs: Number(args.durationMs || 600) });
+    pre = hasSel ? await executeOp("long-press-element", { ...sel, durationMs: dur }) : await executeOp("long-press", { x: Number(args.x), y: Number(args.y), durationMs: dur });
+  } else if (action === "double-tap") {
+    pre = hasSel ? await executeOp("double-tap-element", sel) : await executeOp("double-tap", { x: Number(args.x), y: Number(args.y) });
+  } else if (action === "swipe") {
+    pre = hasSel ? await executeOp("swipe-element", { ...sel, x2: Number(args.x2), y2: Number(args.y2), durationMs: dur }) : await executeOp("swipe", { x1: Number(args.x1), y1: Number(args.y1), x2: Number(args.x2), y2: Number(args.y2), durationMs: dur });
+  } else if (action === "toggle") {
+    pre = await executeOp("toggle", { ...sel, to: args.to ? String(args.to) : void 0 });
+  } else if (action === "copy") {
+    pre = await executeOp("copy-element-text", sel);
+  } else if (action === "scroll-to") {
+    pre = await executeOp("scroll-to-element", { ...sel, direction: String(args.direction || "down"), maxScrolls: Number(args.maxScrolls || 20) });
   } else if (action === "scroll") {
     pre = await executeOp("scroll", { direction: String(args.direction || "down") });
   } else if (action === "paste") {
@@ -949,7 +960,7 @@ const MCP_TOOLS = [
   { name: "mab_clipboard_write", description: "\u0915\u094D\u0932\u093F\u092A\u092C\u094B\u0930\u094D\u0921 \u092E\u0947\u0902 \u091F\u0947\u0915\u094D\u0938\u094D\u091F \u0932\u093F\u0916\u0947\u0902\u0964", inputSchema: { type: "object", required: ["text"], properties: { text: { type: "string" } } } },
   { name: "mab_copy_element_text", description: "A11y tree \u0938\u0947 element t\xECm kar uske text \u0915\u094B clipboard \u092E\u0947\u0902 copy \u0915\u0930\u0947\u0902 (agent data extraction)\u0964", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" } } } },
   { name: "mab_multi_action", description: "\u090F\u0915 \u0939\u0940 \u0915\u0949\u0932 \u092E\u0947\u0902 1\u201310 \u0915\u094D\u0930\u092E\u092C\u0926\u094D\u0927 \u0915\u094D\u0930\u093F\u092F\u093E\u090F\u0901 \u091A\u0932\u093E\u090F\u0901\u0964", inputSchema: { type: "object", required: ["steps"], properties: { steps: { type: "array" }, continueOnError: { type: "boolean" } } } },
-  { name: "mab_act", description: "Agent act+verify primitive \u2014 element resolve kar action (tap/input/long-press/scroll/paste) \u0915\u0930\u094B, settle \u0915\u0930\u094B, \u0914\u0930 verification snapshot (summary + screenshot) \u090F\u0915\u094D\u0915 \u0939\u0940 round-trip \u092E\u0947\u0902 \u0935\u093E\u092A\u0938 \u092A\u093E\u0913\u0964", inputSchema: { type: "object", properties: { action: { type: "string", enum: ["tap", "input", "long-press", "scroll", "paste"] }, text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, x: { type: "number" }, y: { type: "number" }, actionText: { type: "string" }, mode: { type: "string" }, direction: { type: "string" }, durationMs: { type: "number" }, settleMs: { type: "number" }, verify: { type: "boolean" } } } },
+  { name: "mab_act", description: "Universal element-action primitive \u2014 tap/input/long-press/double-tap/swipe/toggle/copy/scroll-to/paste (element ya coords \u092A\u0930), settle, verification snapshot (summary + screenshot) \u090F\u0915\u094D\u0915 \u0939\u0940 round-trip \u092E\u0947\u0902\u0964", inputSchema: { type: "object", properties: { action: { type: "string", enum: ["tap", "input", "long-press", "double-tap", "swipe", "toggle", "copy", "scroll-to", "scroll", "paste"] }, text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, x: { type: "number" }, y: { type: "number" }, x1: { type: "number" }, y1: { type: "number" }, x2: { type: "number" }, y2: { type: "number" }, actionText: { type: "string" }, mode: { type: "string" }, to: { type: "string" }, direction: { type: "string" }, maxScrolls: { type: "number" }, durationMs: { type: "number" }, settleMs: { type: "number" }, verify: { type: "boolean" } } } },
   { name: "mab_wait_for", description: "condition true hone \u0924\u0915 poll \u0915\u0930\u094B \u2014 text/element appear, screen change, ya text clear\u0964 Agent \u0915\u093E 'ready ho jao' primitive\u0964", inputSchema: { type: "object", required: ["condition"], properties: { condition: { type: "string", enum: ["text", "element", "change", "clear"] }, text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, timeoutMs: { type: "number" }, pollMs: { type: "number" } } } },
   { name: "mab_navigate", description: "App ko friendly name ya package se open \u0915\u0930\u094B, settle \u0915\u0930\u094B, aur loaded state (summary) verify \u0915\u0930\u094B\u0964", inputSchema: { type: "object", required: ["app"], properties: { app: { type: "string" } } } },
   { name: "mab_status", description: "Self-diagnostic \u2014 device health, battery, a11y, foreground, version \u090F\u0915 \u0939\u0940 call \u092E\u0947\u0902 (agent apni readiness check kare)\u0964", inputSchema: { type: "object", properties: {} } },
