@@ -803,17 +803,19 @@ async function handleMacroSave(args) {
   const row = Array.isArray(existJson) ? existJson[0] : null;
   const body = JSON.stringify({ name, steps, updated_at: (/* @__PURE__ */ new Date()).toISOString() });
   if (row?.id) {
-    await dbRest(`mab_macros?id=eq.${encodeURIComponent(String(row.id))}`, {
+    const pr = await dbRest(`mab_macros?id=eq.${encodeURIComponent(String(row.id))}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json", "Prefer": "return=representation" },
       body
     });
+    if (!pr.ok) throw new HubError(500, "DB", `macro update failed: ${pr.status} ${await pr.text()}`);
   } else {
-    await dbRest("mab_macros", {
+    const pr = await dbRest("mab_macros", {
       method: "POST",
       headers: { "Content-Type": "application/json", "Prefer": "return=representation" },
       body
     });
+    if (!pr.ok) throw new HubError(500, "DB", `macro insert failed: ${pr.status} ${await pr.text()}`);
   }
   return { saved: true, name, steps: steps.length };
 }
