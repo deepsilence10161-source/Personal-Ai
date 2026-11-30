@@ -362,8 +362,8 @@ class MabAccessibilityService : AccessibilityService() {
             ?: return JSONObject().put("selected", false).put("error", "focused input नहीं")
         val len = (node.text?.toString()?.length ?: 0).coerceAtLeast(1)
         val args = Bundle().apply {
-            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_SELECTION_START, 0)
-            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_SELECTION_END, len)
+            putInt("ACTION_ARGUMENT_SET_TEXT_SELECTION_START", 0)
+            putInt("ACTION_ARGUMENT_SET_TEXT_SELECTION_END", len)
         }
         val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)
         if (ok) invalidateTree()
