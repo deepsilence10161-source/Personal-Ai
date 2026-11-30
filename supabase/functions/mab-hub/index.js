@@ -806,18 +806,30 @@ async function handleMacroSave(args) {
     body
   });
   if (!r.ok && r.status !== 409) throw new HubError(500, "STORAGE", `macro save failed: ${r.status} ${(await r.text()).slice(0, 200)}`);
+  const list = await macroManifest();
+  const upd = (/* @__PURE__ */ new Date()).toISOString();
+  const filtered = list.filter((m) => m.name !== name);
+  filtered.push({ name, updated_at: upd });
+  await writeManifest(filtered);
   return { saved: true, name, steps: steps.length };
+}
+async function macroManifest() {
+  const r = await storageOp(`${MACRO_BUCKET}/index.json`);
+  if (r.status === 404) return [];
+  if (!r.ok) throw new HubError(500, "STORAGE", `manifest load failed: ${r.status}`);
+  const m = await r.json().catch(() => ({}));
+  return Array.isArray(m?.macros) ? m.macros : [];
+}
+async function writeManifest(list) {
+  await storageOp(`${MACRO_BUCKET}/index.json`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-upsert": "true" },
+    body: JSON.stringify({ macros: list })
+  });
 }
 async function handleMacroList() {
   await ensureMacroBucket();
-  const r = await storageOp(`${MACRO_BUCKET}`);
-  let items = [];
-  try {
-    const rows = await r.json();
-    items = Array.isArray(rows) ? rows : rows?.objects || rows?.data || [];
-  } catch {
-  }
-  const macros = items.map((it) => String(it.name || "").replace(/\.json$/, "")).filter((n) => n.length > 0).map((name) => ({ name, updated_at: null }));
+  const macros = await macroManifest();
   return { macros, count: macros.length };
 }
 async function handleMacroDelete(args) {
@@ -826,6 +838,8 @@ async function handleMacroDelete(args) {
   if (!name) throw new HubError(400, "VALIDATION", "macro name \u0906\u0935\u0936\u094D\u092F\u0915 \u0939\u0948");
   const r = await storageOp(`${MACRO_BUCKET}/${MACRO_PREFIX}${encodeURIComponent(name)}.json`, { method: "DELETE" });
   if (!r.ok && r.status !== 404) throw new HubError(500, "STORAGE", `macro delete failed: ${r.status}`);
+  const list = await macroManifest();
+  await writeManifest(list.filter((m) => m.name !== name));
   return { deleted: true, name };
 }
 async function handleMacroPlay(args) {

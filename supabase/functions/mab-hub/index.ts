@@ -915,22 +915,33 @@ async function handleMacroSave(args: Record<string, unknown>) {
     body,
   });
   if (!r.ok && r.status !== 409) throw new HubError(500, "STORAGE", `macro save failed: ${r.status} ${(await r.text()).slice(0, 200)}`);
+  // update manifest
+  const list = await macroManifest();
+  const upd = new Date().toISOString();
+  const filtered = list.filter((m) => m.name !== name);
+  filtered.push({ name, updated_at: upd });
+  await writeManifest(filtered);
   return { saved: true, name, steps: steps.length };
+}
+
+async function macroManifest(): Promise<Array<{ name: string; updated_at: string }>> {
+  const r = await storageOp(`${MACRO_BUCKET}/index.json`);
+  if (r.status === 404) return [];
+  if (!r.ok) throw new HubError(500, "STORAGE", `manifest load failed: ${r.status}`);
+  const m = await r.json().catch(() => ({}));
+  return Array.isArray(m?.macros) ? m.macros : [];
+}
+async function writeManifest(list: Array<{ name: string; updated_at: string }>): Promise<void> {
+  await storageOp(`${MACRO_BUCKET}/index.json`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-upsert": "true" },
+    body: JSON.stringify({ macros: list }),
+  });
 }
 
 async function handleMacroList() {
   await ensureMacroBucket();
-  // List all objects in the macros bucket (no prefix → everything)
-  const r = await storageOp(`${MACRO_BUCKET}`);
-  let items: Array<{ name?: string; metadata?: { updated_at?: string } }> = [];
-  try {
-    const rows = await r.json();
-    items = Array.isArray(rows) ? rows : (rows?.objects || rows?.data || []);
-  } catch { /* empty */ }
-  const macros = items
-    .map((it) => String(it.name || "").replace(/\.json$/, ""))
-    .filter((n) => n.length > 0)
-    .map((name) => ({ name, updated_at: null }));
+  const macros = await macroManifest();
   return { macros, count: macros.length };
 }
 
@@ -940,6 +951,9 @@ async function handleMacroDelete(args: Record<string, unknown>) {
   if (!name) throw new HubError(400, "VALIDATION", "macro name आवश्यक है");
   const r = await storageOp(`${MACRO_BUCKET}/${MACRO_PREFIX}${encodeURIComponent(name)}.json`, { method: "DELETE" });
   if (!r.ok && r.status !== 404) throw new HubError(500, "STORAGE", `macro delete failed: ${r.status}`);
+  // update manifest
+  const list = await macroManifest();
+  await writeManifest(list.filter((m) => m.name !== name));
   return { deleted: true, name };
 }
 
