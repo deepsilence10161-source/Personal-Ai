@@ -354,13 +354,18 @@ class MabAccessibilityService : AccessibilityService() {
         return JSONObject().put("pasted", ok).put("text", text)
     }
 
-    /** v2.5: select all text in the focused input. */
+    /** v2.5: select all text in the focused input (ACTION_SET_SELECTION full range). */
     fun selectAll(): JSONObject {
         val root = appRoot() ?: return JSONObject().put("selected", false).put("error", "root नहीं")
         val node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
             ?: findEditable(root, 0)
             ?: return JSONObject().put("selected", false).put("error", "focused input नहीं")
-        val ok = node.performAction(AccessibilityNodeInfo.ACTION_SELECT_ALL)
+        val len = (node.text?.toString()?.length ?: 0).coerceAtLeast(1)
+        val args = Bundle().apply {
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_SELECTION_START, 0)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_SELECTION_END, len)
+        }
+        val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)
         if (ok) invalidateTree()
         return JSONObject().put("selected", ok)
     }
