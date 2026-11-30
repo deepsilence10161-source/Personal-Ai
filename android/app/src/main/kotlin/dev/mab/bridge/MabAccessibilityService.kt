@@ -370,7 +370,9 @@ class MabAccessibilityService : AccessibilityService() {
         return JSONObject().put("selected", ok)
     }
 
-    /** v2.5: toggle a Switch/CheckBox/ToggleButton to the desired (or flipped) state. */
+    /** v2.5: toggle a Switch/CheckBox/ToggleButton to the desired (or flipped) state.
+     *  A human toggles these by tapping — so we tap the element center (universal, no
+     *  SDK-specific ACTION_CHECK/UNCHECK constants needed). */
     fun toggleElement(
         text: String?, desc: String?, id: String?, className: String?,
         exact: Boolean, to: String?
@@ -380,16 +382,23 @@ class MabAccessibilityService : AccessibilityService() {
         val isSwitch = (target.className?.toString() ?: "").contains("Switch", ignoreCase = true)
         val currentlyOn = if (isSwitch) target.isChecked else target.isSelected
         val wantOn = to?.lowercase()?.let { it == "on" || it == "true" || it == "1" } ?: !currentlyOn
+        val rect = Rect()
+        target.getBoundsInScreen(rect)
+        val x = (rect.left + rect.right) / 2
+        val y = (rect.top + rect.bottom) / 2
         val ok = if (wantOn == currentlyOn) {
-            true // already in desired state
+            true // already in desired state — no tap needed
         } else {
-            val action = if (wantOn) AccessibilityNodeInfo.ACTION_CHECK else AccessibilityNodeInfo.ACTION_UNCHECK
-            target.performAction(action).also { if (it) invalidateTree() }
+            gestureTap(x, y).also { if (it) invalidateTree() }
         }
+        val nowOn = if (ok) {
+            if (wantOn == currentlyOn) currentlyOn else !currentlyOn
+        } else currentlyOn
         return JSONObject()
             .put("toggled", ok)
             .put("wasOn", currentlyOn)
-            .put("nowOn", if (ok) wantOn else currentlyOn)
+            .put("nowOn", nowOn)
+            .put("x", x).put("y", y)
             .put("class", target.className?.toString()?.substringAfterLast('.') ?: "")
     }
 
