@@ -133,8 +133,8 @@ object CommandExecutor {
                 am?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, 0)
                 JSONObject().put("ok", am != null).put("key", "volume-down")
             }
-            "enter" -> a.pressEnter()
-            "del", "delete" -> a.pressDel()
+            "enter" -> a.pressEnter(args.optString("targetText", null), args.optString("targetDesc", null))
+            "del", "delete" -> a.pressDel(args.optString("targetText", null), args.optString("targetDesc", null))
             else -> throw OpException("VALIDATION", "key: back|home|recents|notifications|volume-up|volume-down|enter|del")
         }
     }
@@ -764,10 +764,23 @@ object CommandExecutor {
                 .put("message", "अज्ञात ऐप इंस्टॉल की अनुमति बंद है — फोन पर सेटिंग खोल दी गई है, कृपया स्विच चालू करें")
         }
 
-        val pi = ctx.getSystemService(PackageInstaller::class.java)
-            ?: throw OpException("INSTALLER_UNAVAILABLE", "PackageInstaller सेवा उपलब्ध नहीं है")
-
         val cacheFile = File(ctx.cacheDir, "mab_pkg_${System.currentTimeMillis()}.apk")
+        val pi = ctx.getSystemService(PackageInstaller::class.java)
+            ?: run {
+                // v2.5.19: PackageInstaller unavailable — fall back to ACTION_VIEW install
+                // (system dialog appears, a11y auto-click handles it).
+                val viewIntent = Intent(Intent.ACTION_VIEW, Uri.fromFile(cacheFile))
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                    .setDataAndType(Uri.fromFile(cacheFile), "application/vnd.android.package-archive")
+                try { ctx.startActivity(viewIntent) } catch (_: Exception) {}
+                // background auto-click for the install dialog
+                startInstallAutoClick()
+                return JSONObject()
+                    .put("status", "install_dialog_opened")
+                    .put("fallback", "action-view")
+                    .put("message", "PackageInstaller unavailable — ACTION_VIEW dialog खुला, a11y auto-click chala")
+            }
+
         try {
             if (url.isNotBlank()) {
                 Status.post("APK डाउनलोड हो रहा है…")
@@ -855,6 +868,8 @@ object CommandExecutor {
                         Thread.sleep(450L)
                         session.commit(intentSender)
                         session.close()
+                        // v2.5.19: a11y auto-click the install/update dialog buttons
+                        startInstallAutoClick()
                     } catch (_: Exception) {
                     } finally {
                         cacheFile.delete()
@@ -874,6 +889,8 @@ object CommandExecutor {
                 session.commit(intentSender)
                 session.close()
                 cacheFile.delete()
+                // v2.5.19: a11y auto-click the install dialog (Install/Done/Open)
+                startInstallAutoClick()
                 return JSONObject()
                     .put("status", "committed")
                     .put("selfUpdate", false)
@@ -890,6 +907,21 @@ object CommandExecutor {
             cacheFile.delete()
             throw OpException("INSTALL_ERROR", "APK इंस्टॉल विफल: ${e.message}")
         }
+    }
+
+    /** v2.5.19: schedule a11y auto-click for the system install dialog. Runs on a background
+     *  thread with retries (the dialog takes a moment to appear after commit). */
+    private fun startInstallAutoClick() {
+        Thread {
+            val a = a11y()
+            if (a == null) return@Thread
+            // retry over ~4s in case the dialog isn't up yet
+            for (i in 0..12) {
+                try { Thread.sleep(350L) } catch (_: Exception) { }
+                val clicks = a.autoClickInstallDialog(4)
+                if (clicks > 0) return@Thread
+            }
+        }.start()
     }
 
     private fun notificationsDismiss(ctx: Context, args: JSONObject): JSONObject {
@@ -1165,8 +1197,18 @@ object CommandExecutor {
         var x = args.optInt("x", 0); var y = args.optInt("y", 0)
         var label = ""
         if (hasSel) {
-            val info = a.elementInfo(text.ifBlank { null }, desc.ifBlank { null }, id.ifBlank { null }, null, args.optBoolean("exact", false))
-                ?: throw OpException("NOT_FOUND", "act: target element न मिली")
+            // v2.5.19: auto-scroll fallback — if the element isn't on-screen (e.g. top-10
+            // list labels below the fold), scroll down and retry before giving NOT_FOUND.
+            var info = a.elementInfo(text.ifBlank { null }, desc.ifBlank { null }, id.ifBlank { null }, null, args.optBoolean("exact", false))
+            var scrolls = 0
+            val maxScrolls = args.optInt("maxScrolls", 6)
+            while (info == null && scrolls < maxScrolls) {
+                scroll(a, if (args.has("direction")) args.optString("direction", "down") else args.optString("scrollDirection", "down"))
+                try { Thread.sleep(180) } catch (_: Exception) {}
+                info = a.elementInfo(text.ifBlank { null }, desc.ifBlank { null }, id.ifBlank { null }, null, args.optBoolean("exact", false))
+                scrolls++
+            }
+            if (info == null) throw OpException("NOT_FOUND", "act: target element न मिली (after $scrolls scrolls)")
             x = info.optInt("x"); y = info.optInt("y")
             label = (info.optString("text", "") + info.optString("desc", "")).take(80)
         } else if (!hasCoords) {

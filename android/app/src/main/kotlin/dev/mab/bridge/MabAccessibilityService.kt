@@ -385,14 +385,17 @@ class MabAccessibilityService : AccessibilityService() {
         return ok
     }
 
-    /** v2.5.17: press ENTER — append a newline to the focused editable via ACTION_SET_TEXT
-     *  (rootless a11y equivalent of the Enter key; for chat apps that send on Enter, the
-     *  agent taps the send button instead). */
-    fun pressEnter(): JSONObject {
+    /** v2.5.19: press ENTER — append a newline to a target editable via ACTION_SET_TEXT.
+     *  targetText/targetDesc pick the field (else focused editable). Rootless a11y equivalent
+     *  of the Enter key; for chat apps that send on Enter, the agent taps the send button. */
+    fun pressEnter(targetText: String? = null, targetDesc: String? = null): JSONObject {
         val root = appRoot() ?: return JSONObject().put("ok", false).put("error", "root नहीं")
-        val node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-            ?: findEditable(root, 0)
-            ?: return JSONObject().put("ok", false).put("error", "focused editable नहीं")
+        val node = if (targetText != null || targetDesc != null)
+            findNode(targetText, targetDesc, null, null, false)
+        else
+            root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findEditable(root, 0)
+            ?: findAnyEditable(root)
+        if (node == null) return JSONObject().put("ok", false).put("error", "editable field नहीं मिला (targetText/targetDesc dijiye)")
         val existing = node.text?.toString() ?: ""
         val args = Bundle().apply {
             putCharSequence(
@@ -405,13 +408,15 @@ class MabAccessibilityService : AccessibilityService() {
         return JSONObject().put("ok", ok).put("key", "enter")
     }
 
-    /** v2.5.17: press DEL — remove the last character of the focused editable via
-     *  ACTION_SET_TEXT (rootless a11y equivalent of the Delete/Backspace key). */
-    fun pressDel(): JSONObject {
+    /** v2.5.19: press DEL — remove the last character of a target editable via ACTION_SET_TEXT. */
+    fun pressDel(targetText: String? = null, targetDesc: String? = null): JSONObject {
         val root = appRoot() ?: return JSONObject().put("ok", false).put("error", "root नहीं")
-        val node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-            ?: findEditable(root, 0)
-            ?: return JSONObject().put("ok", false).put("error", "focused editable नहीं")
+        val node = if (targetText != null || targetDesc != null)
+            findNode(targetText, targetDesc, null, null, false)
+        else
+            root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findEditable(root, 0)
+            ?: findAnyEditable(root)
+        if (node == null) return JSONObject().put("ok", false).put("error", "editable field नहीं मिला (targetText/targetDesc dijiye)")
         val existing = node.text?.toString() ?: ""
         if (existing.isEmpty())
             return JSONObject().put("ok", true).put("key", "del").put("empty", true)
@@ -424,6 +429,61 @@ class MabAccessibilityService : AccessibilityService() {
         val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         if (ok) invalidateTree()
         return JSONObject().put("ok", ok).put("key", "del").put("text", existing.dropLast(1))
+    }
+
+    /** v2.5.19: auto-click the system install dialog — finds "Install"/"Install App"/"Update"/
+     *  "Done"/"Open" buttons and taps them. Lets the agent install APKs without a human.
+     *  Returns how many buttons were clicked. */
+    fun autoClickInstallDialog(maxClicks: Int = 6): Int {
+        val root = appRoot() ?: return 0
+        val keywords = setOf("install", "done", "open", "update", "continue", "ok")
+        var clicks = 0
+        val candidates = mutableListOf<AccessibilityNodeInfo>()
+        collectClickableByText(root, keywords, candidates, 0)
+        for (node in candidates) {
+            if (clicks >= maxClicks) break
+            val txt = (node.text?.toString() ?: node.contentDescription?.toString() ?: "").lowercase()
+            if (txt.any { k -> txt.contains(k) }) {
+                try {
+                    node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    clicks++
+                    invalidateTree()
+                    try { Thread.sleep(350) } catch (_: Exception) {}
+                } catch (_: Exception) {}
+            }
+        }
+        return clicks
+    }
+
+    private fun collectClickableByText(
+        node: AccessibilityNodeInfo?, keywords: Set<String>, out: MutableList<AccessibilityNodeInfo>, depth: Int,
+    ) {
+        if (node == null || depth > 40) return
+        val txt = (node.text?.toString() ?: node.contentDescription?.toString() ?: "").lowercase()
+        if (node.isClickable && node.isVisibleToUser && txt.any { k -> txt.contains(k) }) {
+            out.add(node)
+        }
+        var i = 0
+        while (i < node.childCount) {
+            collectClickableByText(node.getChild(i), keywords, out, depth + 1)
+            i++
+        }
+    }
+
+    /** v2.5.19: scan the whole tree for any visible editable (web-view composers often don't
+     *  set FOCUS_INPUT, so findEditable-by-focus fails — this catches them). */
+    private fun findAnyEditable(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        return dfsFindEditable(root, 0)
+    }
+    private fun dfsFindEditable(node: AccessibilityNodeInfo?, depth: Int): AccessibilityNodeInfo? {
+        if (node == null || depth > 40) return null
+        if (node.isEditable && node.isVisibleToUser) return node
+        var i = 0
+        while (i < node.childCount) {
+            dfsFindEditable(node.getChild(i), depth + 1)?.let { return it }
+            i++
+        }
+        return null
     }
 
     /** v2.5: paste text into the focused input (sets clipboard + ACTION_PASTE). */

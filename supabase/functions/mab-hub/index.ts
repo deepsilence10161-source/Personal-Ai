@@ -9,6 +9,15 @@ const MAB_CHANNEL = Deno.env.get("MAB_CHANNEL") || "mab_ch_default";
 const DEFAULT_APK_URL =
   "https://github.com/deepsilence10161-source/Personal-Ai/releases/latest/download/MAB-Bridge-latest.apk";
 
+// v2.5.19: hub-trusted release URLs — installing these auto-confirms (no user prompt).
+// The agent can self-update / install the official MAB release without confirmation.
+const TRUSTED_RELEASE_RE =
+  /^https:\/\/github\.com\/deepsilence10161-source\/Personal-Ai\/(releases\/(latest\/download|[^/]+\/download)|raw\/main\/releases)/;
+function isTrustedRelease(url: string | undefined | null): boolean {
+  if (!url) return false;
+  return TRUSTED_RELEASE_RE.test(url.trim());
+}
+
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
@@ -308,7 +317,7 @@ async function pruneStale() {
 
 // v2.4: in-memory last-screen element map per device, for screen-diff observation
 const lastScreenByDev = new Map<string, Map<string, Record<string, unknown>>>();
-async function saveScreenshot(data: string, width: number, height: number, via: string, tree?: string, summary?: string) {
+async function saveScreenshot(data: string, width: number, height: number, via: string) {
   await dbRest("mab_screen_cache", {
     method: "POST",
     headers: { Prefer: "return=minimal" },
@@ -318,10 +327,35 @@ async function saveScreenshot(data: string, width: number, height: number, via: 
       width: width || 0,
       height: height || 0,
       via: via || "a11y",
-      tree: tree || null,
-      summary: summary || null,
     }),
   });
+}
+
+/** v2.5.19: store live-screen tree+summary schema-free in mab_memory (mab_screen_cache has
+ *  no tree/summary columns and SQL is disabled on this project). Keyed by device. */
+const LIVE_STATE_KEY = (devId: string) => `live_screen:${devId}`;
+async function saveLiveState(devId: string, tree: string, summary: string) {
+  const type = "system";
+  const key = LIVE_STATE_KEY(devId);
+  const id = `${type}:${key}`;
+  await dbRest("mab_memory?on_conflict=type,key", {
+    method: "POST",
+    headers: { Prefer: "resolution=merge-duplicates,return=representation" },
+    body: JSON.stringify({
+      id,
+      type,
+      key,
+      value: JSON.stringify({ tree, summary, ts: Date.now() }),
+      tags: [],
+      updated_at: new Date().toISOString(),
+    }),
+  });
+}
+async function getLiveState(devId: string) {
+  const r = await dbRest(`mab_memory?key=eq.${encodeURIComponent(LIVE_STATE_KEY(devId))}&limit=1&select=value`);
+  if (!r.ok) return null;
+  const rows = await r.json();
+  return rows?.[0]?.value ? JSON.parse(String(rows[0].value)) : null;
 }
 
 async function getLatestScreenshot() {
@@ -333,14 +367,19 @@ async function getLatestScreenshot() {
   return rows?.[0] || null;
 }
 
-/** v2.5.17: full live-screen cache — frame + ui-tree + summary. Zero device round-trip. */
+/** v2.5.19: full live-screen cache — frame (screenshot table) + ui-tree+summary (memory table). */
 async function getLatestLiveScreen() {
   const row = await getLatestScreenshot();
   if (!row || !row.data) return null;
+  const state = await getLiveState("default");
   let tree: Record<string, unknown> | null = null;
   let summary: Record<string, unknown> | null = null;
-  try { tree = row.tree ? JSON.parse(String(row.tree)) : null; } catch { tree = null; }
-  try { summary = row.summary ? JSON.parse(String(row.summary)) : null; } catch { summary = null; }
+  // only use the tree/summary if it's at least as fresh as the screenshot frame
+  const shotTs = Date.parse(String(row.created_at || "")) || 0;
+  if (state && (!state.ts || state.ts >= shotTs - 2000)) {
+    try { tree = state.tree ? JSON.parse(String(state.tree)) : null; } catch { tree = null; }
+    try { summary = state.summary ? JSON.parse(String(state.summary)) : null; } catch { summary = null; }
+  }
   return {
     base64: row.data,
     width: row.width,
@@ -606,7 +645,13 @@ async function executeOp(
   const level = OP_LEVELS[action] ?? 2;
 
   // 1. L3 operations ALWAYS require explicit user confirmation!
-  if (level >= 3 && !confirmed) {
+  //    EXCEPT hub-trusted release URLs (v2.5.19): install-apk/self-update from the official
+  //    MAB GitHub release auto-confirms so the agent can self-update without a user prompt.
+  const trustedUrl = action === "install-apk" || action === "self-update"
+    ? (args.url as string | undefined) || DEFAULT_APK_URL
+    : null;
+  const trustedRelease = isTrustedRelease(trustedUrl);
+  if (level >= 3 && !confirmed && !trustedRelease) {
     const reason = L3_REASONS[action] || `संवेदनशील क्रिया (${action})`;
     const { confId, expiresInMs } = await createConfirmation(action, args, "L3", reason);
     throw new HubError(
@@ -615,6 +660,10 @@ async function executeOp(
       `अनुमति आवश्यक: ${reason} — उपयोगकर्ता से स्पष्ट अनुमति लेकर mab_confirm (confId: ${confId}) चलाएँ`,
       { confId, category: "L3", action, args, reason, expiresInMs },
     );
+  }
+  if (trustedRelease) {
+    // mark trusted so the result reflects auto-confirmation
+    (args as Record<string, unknown>).__trustedRelease = true;
   }
 
   // 2. If bridge is paused, block non-control ops cleanly!
@@ -1734,10 +1783,11 @@ Deno.serve(async (req) => {
       const body = await req.json().catch(() => ({}));
       const b64 = String(body.base64 || "");
       if (!b64) return jsonRes({ ok: false, error: "base64 आवश्यक है" }, 400);
-      await saveScreenshot(
-        b64, Number(body.width || 0), Number(body.height || 0), String(body.via || "a11y"),
-        String(body.tree || ""), String(body.summary || ""),
-      );
+      await saveScreenshot(b64, Number(body.width || 0), Number(body.height || 0), String(body.via || "a11y"));
+      // v2.5.19: tree+summary go to schema-free mab_memory (screenshot cache has no such columns)
+      if (body.tree || body.summary) {
+        await saveLiveState("default", String(body.tree || ""), String(body.summary || ""));
+      }
       return jsonRes({ ok: true, pushed: true, width: body.width, height: body.height });
     }
 
