@@ -3,304 +3,244 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>MAB Live Screen Viewer</title>
+<title>MAB Control Panel</title>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   body {
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     background: linear-gradient(135deg, #0f0f1a 0%, #1a1a2e 50%, #16213e 100%);
-    color: #e0e0e0;
-    min-height: 100vh;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    padding: 20px;
+    color: #e0e0e0; min-height: 100vh; padding: 16px;
   }
-  h1 {
-    font-size: 22px;
-    margin-bottom: 4px;
+  h1 { font-size: 20px; margin-bottom: 2px;
     background: linear-gradient(90deg, #00d4aa, #00b8ff);
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-    background-clip: text;
-  }
-  .sub { font-size: 12px; color: #888; margin-bottom: 20px; }
-  .container {
-    display: flex;
-    gap: 20px;
-    flex-wrap: wrap;
-    justify-content: center;
-    max-width: 900px;
-    width: 100%;
-  }
-  .screen-card {
-    background: #1e1e2e;
-    border-radius: 16px;
-    padding: 16px;
-    border: 1px solid #2a2a3e;
-    box-shadow: 0 8px 32px rgba(0,0,0,0.4);
-  }
-  .screen-frame {
-    background: #000;
-    border-radius: 12px;
-    overflow: hidden;
-    aspect-ratio: 9 / 19.5;
-    max-width: 320px;
-    width: 100%;
-    position: relative;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-  #screenImg {
-    width: 100%;
-    height: 100%;
-    object-fit: contain;
-    display: none;
-  }
-  .placeholder {
-    color: #555;
-    font-size: 14px;
-    text-align: center;
-    padding: 20px;
-  }
-  .spinner {
-    width: 32px;
-    height: 32px;
-    border: 3px solid #2a2a3e;
-    border-top-color: #00d4aa;
-    border-radius: 50%;
-    animation: spin 1s linear infinite;
-    margin: 0 auto 12px;
-  }
-  @keyframes spin { to { transform: rotate(360deg); } }
-  .controls {
-    display: flex;
-    gap: 8px;
-    margin-top: 12px;
-    flex-wrap: wrap;
-  }
-  button {
-    background: linear-gradient(135deg, #00d4aa, #00b8ff);
-    color: #000;
-    border: none;
-    padding: 8px 16px;
-    border-radius: 8px;
-    font-size: 13px;
-    font-weight: 600;
-    cursor: pointer;
-    transition: transform 0.15s, opacity 0.15s;
-  }
-  button:hover { transform: scale(1.05); }
-  button:disabled { opacity: 0.5; cursor: not-allowed; }
-  button.secondary { background: #2a2a3e; color: #ccc; }
-  .info-card {
-    background: #1e1e2e;
-    border-radius: 16px;
-    padding: 16px;
-    border: 1px solid #2a2a3e;
-    min-width: 260px;
-    max-width: 320px;
-  }
-  .info-row {
-    display: flex;
-    justify-content: space-between;
-    padding: 6px 0;
-    border-bottom: 1px solid #2a2a3e;
-    font-size: 13px;
-  }
-  .info-row:last-child { border-bottom: none; }
-  .info-label { color: #888; }
-  .info-value { color: #00d4aa; font-weight: 600; }
-  .status-dot {
-    display: inline-block;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    margin-right: 6px;
-    animation: pulse 2s infinite;
-  }
-  .status-dot.online { background: #00d4aa; }
-  .status-dot.offline { background: #ff4757; }
-  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
-  .log {
-    margin-top: 16px;
-    background: #14141f;
-    border-radius: 8px;
-    padding: 10px;
-    font-family: monospace;
-    font-size: 11px;
-    color: #6a6a8a;
-    max-width: 900px;
-    width: 100%;
-    max-height: 120px;
-    overflow-y: auto;
-  }
-  .log-line { padding: 2px 0; }
-  .config {
-    display: flex;
-    gap: 8px;
-    margin-bottom: 16px;
-    align-items: center;
-    flex-wrap: wrap;
-    justify-content: center;
-  }
-  input[type="text"], input[type="password"] {
-    background: #1a1a2e;
-    border: 1px solid #2a2a3e;
-    border-radius: 8px;
-    padding: 8px 12px;
-    color: #e0e0e0;
-    font-size: 13px;
-    width: 280px;
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; }
+  .sub { font-size: 11px; color: #888; margin-bottom: 14px; }
+  .top { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; justify-content: center; margin-bottom: 14px; }
+  input[type=text], input[type=password] {
+    background: #1a1a2e; border: 1px solid #2a2a3e; border-radius: 8px;
+    padding: 7px 10px; color: #e0e0e0; font-size: 12px; width: 230px;
   }
   input:focus { outline: none; border-color: #00d4aa; }
+  .grid { display: grid; grid-template-columns: minmax(280px, 1fr) minmax(300px, 1.1fr); gap: 16px; max-width: 1000px; margin: 0 auto; }
+  @media (max-width: 760px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: #1e1e2e; border-radius: 16px; padding: 14px; border: 1px solid #2a2a3e; box-shadow: 0 8px 32px rgba(0,0,0,0.4); }
+  .screen-frame {
+    background: #000; border-radius: 12px; overflow: hidden; position: relative;
+    aspect-ratio: 9 / 19.5; max-width: 320px; width: 100%; margin: 0 auto;
+    display: flex; align-items: center; justify-content: center; touch-action: none; user-select: none; cursor: crosshair;
+  }
+  #screenImg { width: 100%; height: 100%; object-fit: contain; display: none; }
+  .ph { color: #555; font-size: 13px; text-align: center; padding: 20px; }
+  .spinner { width: 30px; height: 30px; border: 3px solid #2a2a3e; border-top-color: #00d4aa; border-radius: 50%; animation: spin 1s linear infinite; margin: 0 auto 10px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 12px; max-width: 320px; margin-left: auto; margin-right: auto; }
+  .pad button { background: #2a2a3e; color: #ddd; border: none; padding: 10px 0; border-radius: 8px; font-size: 14px; cursor: pointer; }
+  .pad button:active { background: #00d4aa; color: #000; }
+  .pad .wide { grid-column: span 3; }
+  .btns { display: flex; gap: 6px; margin-top: 10px; flex-wrap: wrap; justify-content: center; }
+  button.act { background: linear-gradient(135deg, #00d4aa, #00b8ff); color: #000; border: none; padding: 7px 12px; border-radius: 8px; font-size: 12px; font-weight: 600; cursor: pointer; }
+  button.act:hover { transform: scale(1.04); }
+  button.act.sec { background: #2a2a3e; color: #ccc; }
+  .row { display: flex; justify-content: space-between; padding: 5px 0; border-bottom: 1px solid #2a2a3e; font-size: 12px; }
+  .row:last-child { border: none; }
+  .lbl { color: #888; } .val { color: #00d4aa; font-weight: 600; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; animation: pulse 2s infinite; }
+  .dot.on { background: #00d4aa; } .dot.off { background: #ff4757; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.4; } }
+  .console { background: #14141f; border-radius: 8px; padding: 10px; font-family: monospace; font-size: 11px; max-height: 200px; overflow-y: auto; margin-top: 12px; }
+  .ln { padding: 2px 0; color: #6a6a8a; }
+  .ln.ok { color: #00d4aa; } .ln.err { color: #ff6b6b; } .ln.cmd { color: #00b8ff; }
+  .oprow { display: flex; gap: 6px; margin-top: 8px; }
+  .oprow input { flex: 1; }
+  .hint { font-size: 10px; color: #666; margin-top: 8px; text-align: center; }
 </style>
 </head>
 <body>
-  <h1>📱 MAB Live Screen Viewer</h1>
-  <div class="sub">Shakti-Termux Cloud Relay · v2.0 · zero-Termux · free · unlimited · forever</div>
+  <h1>📱 MAB Control Panel</h1>
+  <div class="sub">Cloud Relay · click screen to tap · drag to swipe · full op console</div>
 
-  <div class="config">
-    <input type="text" id="hubUrl" value="https://lqfddcwwdofljmszfaqt.supabase.co/functions/v1/mab-hub" placeholder="Hub URL">
+  <div class="top">
+    <input type="text" id="hubUrl" value="https://lqfddcwwdofljmszfaqt.supabase.co/functions/v1/mab-hub">
     <input type="password" id="apiKey" placeholder="MAB API Key (Bearer)">
-    <button onclick="captureNow()">📸 Capture Now</button>
+    <button class="act" onclick="captureNow()">📸 Capture</button>
+    <button class="act sec" onclick="toggleAuto()">⏱ Auto:<span id="autoState">ON</span></button>
   </div>
 
-  <div class="container">
-    <div class="screen-card">
-      <div class="screen-frame">
-        <div id="placeholder">
-          <div class="spinner" id="spinner"></div>
-          <div id="placeholderText">Live screen loading…</div>
-        </div>
-        <img id="screenImg" alt="Live Screen">
+  <div class="grid">
+    <div class="card">
+      <div class="screen-frame" id="frame">
+        <div class="ph" id="ph"><div class="spinner" id="spin"></div><div id="phText">Loading…</div></div>
+        <img id="screenImg" alt="screen">
       </div>
-      <div class="controls">
-        <button onclick="captureNow()">📸 New Capture</button>
-        <button class="secondary" onclick="toggleAuto()">⏱ Auto: <span id="autoState">ON</span></button>
+      <div class="pad">
+        <button onclick="keyOp('back')">◀ Back</button>
+        <button onclick="keyOp('home')">⌂ Home</button>
+        <button onclick="keyOp('recents')">▦ Rec</button>
+        <button onclick="keyOp('volume-up')">🔊</button>
+        <button onclick="keyOp('volume-down')">🔉</button>
+        <button onclick="swipeDir('up')">↑</button>
+        <button onclick="swipeDir('down')">↓</button>
+        <button onclick="swipeDir('left')">←</button>
+        <button onclick="swipeDir('right')">→</button>
+        <button class="wide sec" onclick="ocr()">🔍 OCR</button>
       </div>
+      <div class="hint">Tap the screen image to tap · drag to swipe</div>
     </div>
 
-    <div class="info-card">
-      <div class="info-row">
-        <span class="info-label"><span class="status-dot" id="dot"></span>Connection</span>
-        <span class="info-value" id="conn">—</span>
+    <div class="card">
+      <div class="row"><span class="lbl"><span class="dot" id="dot"></span>Connection</span><span class="val" id="conn">—</span></div>
+      <div class="row"><span class="lbl">Dimensions</span><span class="val" id="dims">—</span></div>
+      <div class="row"><span class="lbl">Source</span><span class="val" id="src">—</span></div>
+      <div class="row"><span class="lbl">Cached At</span><span class="val" id="cachedAt">—</span></div>
+      <div class="row"><span class="lbl">OCR Text</span><span class="val" id="ocrT" style="font-size:11px">—</span></div>
+      <div class="oprow">
+        <input type="text" id="opName" placeholder="op e.g. screenshot / screen / status">
+        <input type="text" id="opArgs" placeholder="args JSON e.g. {\"maxNodes\":100}">
       </div>
-      <div class="info-row"><span class="info-label">Dimensions</span><span class="info-value" id="dims">—</span></div>
-      <div class="info-row"><span class="info-label">Source</span><span class="info-value" id="src">—</span></div>
-      <div class="info-row"><span class="info-label">Cached At</span><span class="info-value" id="cachedAt">—</span></div>
-      <div class="info-row"><span class="info-label">Last Update</span><span class="info-value" id="lastUpdate">—</span></div>
-      <div class="info-row"><span class="info-label">Refresh</span><span class="info-value" id="refresh">—</span></div>
+      <div class="btns">
+        <button class="act" onclick="runOp()">▶ Run Op</button>
+        <button class="act sec" onclick="screenshotOp()">📷 Shot</button>
+        <button class="act sec" onclick="fingerprint()"># Fingerprint</button>
+      </div>
+      <div class="console" id="log"></div>
     </div>
   </div>
-
-  <div class="log" id="log"></div>
 
 <script>
 const $ = (id) => document.getElementById(id);
-let autoTimer = null;
-let autoOn = true;
-let lastDataAt = null;
-
-function log(msg) {
+let autoTimer = null, autoOn = true, drag = null;
+function log(m, cls='') {
   const t = new Date().toLocaleTimeString('hi-IN');
-  $('log').innerHTML = `<div class="log-line">[${t}] ${msg}</div>` + $('log').innerHTML;
+  $('log').innerHTML = `<div class="ln ${cls}">[${t}] ${m}</div>` + $('log').innerHTML;
 }
+function hub() { return $('hubUrl').value.trim().replace(/\/+$/, ''); }
+function key() { return $('apiKey').value.trim(); }
 
-function getHubUrl() {
-  return $('hubUrl').value.trim().replace(/\/+$/, '');
+async function api(path, opts={}) {
+  if (!key()) { log('⚠ API Key required', 'err'); return null; }
+  opts.headers = Object.assign({ 'Authorization': 'Bearer ' + key(), 'Content-Type': 'application/json' }, opts.headers || {});
+  const r = await fetch(hub() + path, opts);
+  return r;
 }
-function getKey() {
-  return $('apiKey').value.trim();
-}
-
 async function fetchLatest() {
-  const hub = getHubUrl();
-  const key = getKey();
-  if (!key) { log('⚠ API Key required'); return; }
   try {
-    const r = await fetch(`${hub}/v1/screen/latest`, {
-      headers: { 'Authorization': 'Bearer ' + key }
-    });
-    if (r.status === 404) {
-      showOffline('No cached screenshot yet — press Capture Now');
-      return;
-    }
+    const r = await api('/v1/screen/latest');
+    if (r.status === 404) { showOffline('No cached screenshot — press Capture'); return; }
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const j = await r.json();
     if (!j.ok || !j.data) throw new Error('No data');
     showScreen(j.data);
-    log('✓ Screen received ' + new Date().toLocaleTimeString('hi-IN'));
-  } catch (e) {
-    showOffline('Fetch failed: ' + e.message);
-  }
+  } catch (e) { showOffline('Fetch: ' + e.message); }
 }
-
 async function captureNow() {
-  const hub = getHubUrl();
-  const key = getKey();
-  if (!key) { log('⚠ API Key required'); return; }
-  $('placeholderText').textContent = 'Capturing…';
-  $('spinner').style.display = 'block';
+  $('phText').textContent = 'Capturing…'; $('spin').style.display = 'block';
   try {
-    const r = await fetch(`${hub}/v1/screenshot`, {
-      method: 'POST',
-      headers: { 'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ maxWidth: 720, quality: 55 })
-    });
+    const r = await api('/v1/op', { method: 'POST', body: JSON.stringify({ op: 'screenshot', args: { maxWidth: 720, quality: 55 } }) });
     const j = await r.json();
-    if (!j.ok) throw new Error(j.error?.message || 'Capture failed');
-    // The hub caches the screenshot; fetch the cached one immediately
+    if (!j.ok) throw new Error(j.error?.message || 'capture failed');
     await fetchLatest();
-    log('✓ Capture done & cached');
-  } catch (e) {
-    showOffline('Capture failed: ' + e.message);
-  }
+    log('✓ Capture cached', 'ok');
+  } catch (e) { showOffline('Capture: ' + e.message); }
 }
-
-function showScreen(data) {
-  $('spinner').style.display = 'none';
-  $('placeholder').style.display = 'none';
-  const img = $('screenImg');
-  img.src = 'data:image/jpeg;base64,' + data.base64;
-  img.style.display = 'block';
-  $('dims').textContent = data.width + '×' + data.height;
-  $('src').textContent = data.via || 'a11y';
-  $('cachedAt').textContent = new Date(data.cachedAt).toLocaleString('hi-IN');
-  $('lastUpdate').textContent = new Date().toLocaleTimeString('hi-IN');
-  $('conn').textContent = 'Online';
-  $('dot').className = 'status-dot online';
-  lastDataAt = Date.now();
+function showScreen(d) {
+  $('spin').style.display = 'none'; $('ph').style.display = 'none';
+  const img = $('screenImg'); img.src = 'data:image/jpeg;base64,' + d.base64; img.style.display = 'block';
+  $('dims').textContent = d.width + '×' + d.height;
+  $('src').textContent = d.via || 'a11y';
+  $('cachedAt').textContent = d.cachedAt ? new Date(d.cachedAt).toLocaleTimeString('hi-IN') : '—';
+  $('conn').textContent = 'Online'; $('dot').className = 'dot on';
 }
-
-function showOffline(msg) {
-  $('spinner').style.display = 'none';
-  $('placeholder').style.display = 'flex';
-  $('placeholderText').textContent = msg;
-  $('conn').textContent = 'Offline';
-  $('dot').className = 'status-dot offline';
+function showOffline(m) {
+  $('spin').style.display = 'none'; $('ph').style.display = 'block'; $('phText').textContent = m;
+  $('conn').textContent = 'Offline'; $('dot').className = 'dot off';
 }
-
+async function keyOp(k) {
+  log('→ key: ' + k, 'cmd');
+  const r = await api('/v1/op', { method: 'POST', body: JSON.stringify({ op: 'key-event', args: { key: k } }) });
+  const j = await r.json();
+  log(j.ok ? '✓ ' + k : '✗ ' + k, j.ok ? 'ok' : 'err');
+  setTimeout(fetchLatest, 600);
+}
+async function swipeDir(dir) {
+  log('→ swipe ' + dir, 'cmd');
+  const r = await api('/v1/op', { method: 'POST', body: JSON.stringify({ op: 'scroll', args: { direction: dir } }) });
+  const j = await r.json();
+  log(j.ok ? '✓ swipe ' + dir : '✗ swipe', j.ok ? 'ok' : 'err');
+  setTimeout(fetchLatest, 700);
+}
+async function ocr() {
+  log('→ OCR', 'cmd');
+  const r = await api('/v1/op', { method: 'POST', body: JSON.stringify({ op: 'ocr', args: {} }) });
+  const j = await r.json();
+  if (j.ok && j.data) { $('ocrT').textContent = (j.data.text || '').slice(0, 120); log('✓ OCR ' + (j.data.text||'').length + ' chars', 'ok'); }
+  else log('✗ OCR ' + (j.error?.message || 'failed'), 'err');
+}
+async function runOp() {
+  const op = $('opName').value.trim(), args = $('opArgs').value.trim();
+  if (!op) return;
+  log('→ op: ' + op + (args ? ' ' + args : ''), 'cmd');
+  let body; try { body = JSON.stringify({ op, args: args ? JSON.parse(args) : {} }); } catch { body = JSON.stringify({ op, args: {} }); }
+  const r = await api('/v1/op', { method: 'POST', body });
+  const j = await r.json();
+  log(j.ok ? '✓ ' + op : '✗ ' + op + ': ' + (j.error?.message||''), j.ok ? 'ok' : 'err');
+}
+function screenshotOp() { $('opName').value='screenshot'; $('opArgs').value='{"maxWidth":720,"quality":55}'; runOp(); }
+async function fingerprint() {
+  log('→ fingerprint', 'cmd');
+  const r = await api('/v1/op', { method: 'POST', body: JSON.stringify({ op: 'screen-fingerprint', args: {} }) });
+  const j = await r.json();
+  if (j.ok) log('✓ fp=' + j.data.fingerprint + ' nodes=' + j.data.nodes, 'ok');
+  else log('✗ fp', 'err');
+}
 function toggleAuto() {
-  autoOn = !autoOn;
-  $('autoState').textContent = autoOn ? 'ON' : 'OFF';
-  if (autoOn) {
-    autoTimer = setInterval(fetchLatest, 3000);
-    log('Auto-refresh ON (3s)');
-  } else {
-    if (autoTimer) { clearInterval(autoTimer); autoTimer = null; }
-    log('Auto-refresh OFF');
-  }
+  autoOn = !autoOn; $('autoState').textContent = autoOn ? 'ON' : 'OFF';
+  if (autoOn) { autoTimer = setInterval(fetchLatest, 3000); log('Auto ON'); }
+  else { if (autoTimer) clearInterval(autoTimer); log('Auto OFF'); }
 }
-
-// Init
+// click-to-tap, drag-to-swipe on the screen image
+(function () {
+  const frame = $('frame');
+  function pos(e) {
+    const r = frame.getBoundingClientRect();
+    const t = e.touches ? e.touches[0] : e;
+    return { x: t.clientX - r.left, y: t.clientY - r.top, rw: r.width, rh: r.height };
+  }
+  function toCoord(p) {
+    // map into a 1080x2400 virtual space
+    return { x: Math.round(p.x / p.rw * 1080), y: Math.round(p.y / p.rh * 2400) };
+  }
+  frame.addEventListener('mousedown', start); frame.addEventListener('touchstart', start);
+  frame.addEventListener('mousemove', move); frame.addEventListener('touchmove', move);
+  frame.addEventListener('mouseup', end); frame.addEventListener('touchend', end);
+  function start(e) {
+    if ($('screenImg').style.display === 'none') return;
+    e.preventDefault(); drag = pos(e);
+  }
+  function move(e) { if (drag) { e.preventDefault(); } }
+  function end(e) {
+    if (!drag) return;
+    const p = pos(e);
+    const dist = Math.hypot(p.x - drag.x, p.y - drag.y);
+    drag = null;
+    if (dist < 12) {
+      const c = toCoord(p);
+      log('→ tap ' + c.x + ',' + c.y, 'cmd');
+      api('/v1/op', { method: 'POST', body: JSON.stringify({ op: 'tap', args: { x: c.x, y: c.y } }) })
+        .then(r => r.json()).then(j => { log(j.ok ? '✓ tap' : '✗ tap', j.ok ? 'ok' : 'err'); setTimeout(fetchLatest, 600); });
+    } else {
+      const c1 = toCoord({ x: drag.x, y: drag.y, rw: p.rw, rh: p.rh });
+      const c2 = toCoord(p);
+      log('→ swipe ' + c1.x + ',' + c1.y + ' → ' + c2.x + ',' + c2.y, 'cmd');
+      api('/v1/op', { method: 'POST', body: JSON.stringify({ op: 'swipe', args: { x1: c1.x, y1: c1.y, x2: c2.x, y2: c2.y, durationMs: 300 } }) })
+        .then(r => r.json()).then(j => { log(j.ok ? '✓ swipe' : '✗ swipe', j.ok ? 'ok' : 'err'); setTimeout(fetchLatest, 700); });
+    }
+  }
+})();
 $('apiKey').value = localStorage.getItem('mab_api_key') || '';
 $('hubUrl').value = localStorage.getItem('mab_hub_url') || $('hubUrl').value;
 $('apiKey').addEventListener('change', () => localStorage.setItem('mab_api_key', $('apiKey').value));
-$('hubUrl').addEventListener('change', () => localStorage.setItem('mab_hub_url', $('hubUrl').value));
-
-log('Live Screen Viewer initialized');
+$('hubUrl').addEventListener('change', () => localStorage.getItem('mab_hub_url', $('hubUrl').value));
+log('Control Panel initialized');
 fetchLatest();
 autoTimer = setInterval(fetchLatest, 3000);
 </script>

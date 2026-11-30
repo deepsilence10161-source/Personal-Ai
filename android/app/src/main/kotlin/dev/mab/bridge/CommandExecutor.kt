@@ -197,6 +197,29 @@ object CommandExecutor {
             )
 
     private fun exec(ctx: Context, op: String, args: JSONObject): JSONObject {
+        // v2.5: batch multiple ops in ONE device call — eliminates hub round-trips between steps
+        if (op == "multi-op") {
+            val steps = args.optJSONArray("steps") ?: return JSONObject().put("ok", false).put("error", "steps आवश्यक")
+            val results = JSONArray()
+            var idx = 0
+            while (idx < steps.length()) {
+                val st = steps.optJSONObject(idx) ?: run { idx++; continue }
+                val subOp = st.optString("op", "")
+                val subArgs = st.optJSONObject("args") ?: JSONObject()
+                val sub = try {
+                    JSONObject().put("ok", true).put("data", exec(ctx, subOp, subArgs))
+                } catch (e: OpException) {
+                    JSONObject().put("ok", false).put("error", e.code, e.message ?: "")
+                } catch (e: Exception) {
+                    JSONObject().put("ok", false).put("error", "APP_ERROR", e.message ?: "")
+                }
+                sub.put("step", idx).put("op", subOp)
+                results.put(sub)
+                if (!sub.optBoolean("ok", false) && st.optString("onError", "stop") != "continue") break
+                idx++
+            }
+            return JSONObject().put("executed", results.length()).put("results", results)
+        }
         // वे क्रियाएँ जिन्हें Accessibility की आवश्यकता नहीं है (तब भी चलेंगी जब A11y बंद हो!)
         when (op) {
             "ping" -> return JSONObject().put("done", true).put("ts", System.currentTimeMillis())
