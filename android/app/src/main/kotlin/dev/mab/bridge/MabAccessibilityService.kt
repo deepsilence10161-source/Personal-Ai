@@ -1008,6 +1008,45 @@ class MabAccessibilityService : AccessibilityService() {
             .put("y", (rect.top + rect.bottom) / 2)
     }
 
+    /** v2.5.15: human-like chunked typing — find the editable ONCE, then set growing
+     *  text in small chunks with randomized delays (mimics real keystrokes). Used by the
+     *  social humanizer so message insertion looks like a person typing. */
+    fun typeChunked(text: String, chunkSize: Int, minDelayMs: Long, maxDelayMs: Long,
+                    targetText: String?, targetDesc: String?, targetId: String?, targetClass: String?,
+                    exact: Boolean): JSONObject {
+        val node = findNode(targetText, targetDesc, targetId, targetClass, exact)
+            ?: throw CommandExecutor.OpException("NOT_FOUND", "typeChunked target element न मिली")
+        val size = chunkSize.coerceIn(1, 12)
+        val lo = minDelayMs.coerceAtLeast(20L)
+        val hi = maxDelayMs.coerceAtLeast(lo)
+        var acc = ""
+        var chunks = 0
+        var i = 0
+        while (i < text.length) {
+            val end = (i + size).coerceAtMost(text.length)
+            acc = acc + text.substring(i, end)
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, acc)
+            }
+            node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            chunks++
+            i = end
+            if (i < text.length) {
+                val d = lo + (Math.random() * (hi - lo)).toLong()
+                try { Thread.sleep(d) } catch (_: Exception) {}
+            }
+        }
+        invalidateTree()
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        return JSONObject()
+            .put("typed", true)
+            .put("text", acc)
+            .put("chunks", chunks)
+            .put("x", (rect.left + rect.right) / 2)
+            .put("y", (rect.top + rect.bottom) / 2)
+    }
+
     fun scrollToElement(direction: String, text: String?, desc: String?, id: String?, className: String?, exact: Boolean, maxScrolls: Int): JSONObject {
         for (i in 0..maxScrolls) {
             val m = elementInfo(text, desc, id, className, exact)

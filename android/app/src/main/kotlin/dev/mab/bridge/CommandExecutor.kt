@@ -233,6 +233,10 @@ object CommandExecutor {
             "copy-element-text" -> return copyElementText(ctx, args)
             "auto-act" -> return autoAct(args)
             "smart-input" -> return smartInput(args)
+            "social-open" -> return socialOpen(ctx, args)
+            "social-send" -> return socialSend(ctx, args)
+            "social-read" -> return socialRead(ctx, args)
+            "social-status" -> return socialStatus(args)
             "files-list" -> return filesList(ctx, args)
             "notifications" -> return notifications(args)
             "notifications-dismiss" -> return notificationsDismiss(ctx, args)
@@ -1167,6 +1171,264 @@ object CommandExecutor {
             .put("currentText", current.take(120))
             .put("x", result.optInt("x"))
             .put("y", result.optInt("y"))
+    }
+
+    // =====================================================================
+    // v2.5.15: SOCIAL ACCOUNT AUTOMATION — agent uses real social accounts
+    // (WhatsApp / Telegram / Instagram) like a normal human. a11y-based
+    // (undetectable per research: the message is identical to manual). A
+    // humanizer layer (randomized jitter, typing simulation, reading pauses)
+    // keeps behavior patterns human so the account stays safe.
+    // Login (phone verification / OTP) is a one-time user handoff — once the
+    // app is logged in on the device, the agent drives the logged-in app.
+    // =====================================================================
+
+    /** Per-app element selectors for navigation + messaging. Data-driven so
+     *  profiles can be refined without touching the flow logic. */
+    private fun socialProfile(app: String): JSONObject {
+        val key = app.lowercase()
+        return when {
+            key in setOf("whatsapp", "wa") -> JSONObject()
+                .put("package", "com.whatsapp").put("label", "WhatsApp")
+                .put("searchOpen", JSONObject().put("desc", "Search").put("id", "action_bar_search"))
+                .put("searchField", JSONObject().put("id", "search_field_edit_text"))
+                .put("messageField", JSONObject().put("id", "entry"))
+                .put("sendButton", JSONObject().put("id", "send"))
+            key in setOf("telegram", "tg") -> JSONObject()
+                .put("package", "org.telegram.messenger").put("label", "Telegram")
+                .put("searchOpen", JSONObject().put("desc", "Search").put("id", "search_bar"))
+                .put("searchField", JSONObject().put("id", "search_edit_text"))
+                .put("messageField", JSONObject().put("id", "message_input_field"))
+                .put("sendButton", JSONObject().put("desc", "Send").put("id", "send_message_button"))
+            key in setOf("instagram", "ig", "insta") -> JSONObject()
+                .put("package", "com.instagram.android").put("label", "Instagram")
+                .put("dmOpen", JSONObject().put("desc", "Messages"))
+                .put("searchOpen", JSONObject().put("desc", "Search"))
+                .put("searchField", JSONObject().put("desc", "Search"))
+                .put("messageField", JSONObject().put("id", "message_text_field"))
+                .put("sendButton", JSONObject().put("desc", "Send"))
+            else -> JSONObject().put("package", "").put("label", app)
+        }
+    }
+
+    /** Randomized human-like delay between min and max ms. Returns the delay. */
+    private fun humanDelay(minMs: Long, maxMs: Long): Long {
+        val lo = minMs.coerceAtLeast(0L)
+        val hi = maxMs.coerceAtLeast(lo)
+        val d = lo + (Math.random() * (hi - lo)).toLong()
+        try { Thread.sleep(d) } catch (_: Exception) {}
+        return d
+    }
+
+    /** Estimated human typing duration for a text (~40 WPM ≈ 5 chars/sec) with jitter. */
+    private fun typingDuration(text: String): Long {
+        val sec = text.length / 5.0
+        return (sec * 1000 * (0.8 + Math.random() * 0.6)).toLong().coerceIn(400L, 9000L)
+    }
+
+    /** Try selector hints in priority order (id → desc → text → class). Returns elementInfo or null. */
+    private fun findByHints(a: MabAccessibilityService, hints: JSONObject?): JSONObject? {
+        if (hints == null) return null
+        val id = hints.optString("id", null)
+        val desc = hints.optString("desc", null)
+        val text = hints.optString("text", null)
+        val cls = hints.optString("class", null)
+        if (id != null) { val r = a.elementInfo(null, null, id, null, hints.optBoolean("exact", false)); if (r != null) return r }
+        if (desc != null) { val r = a.elementInfo(null, desc, null, null, hints.optBoolean("exact", false)); if (r != null) return r }
+        if (text != null) { val r = a.elementInfo(text, null, null, null, hints.optBoolean("exact", false)); if (r != null) return r }
+        if (cls != null) { val r = a.elementInfo(null, null, null, cls, hints.optBoolean("exact", false)); if (r != null) return r }
+        // last resort: any editable (for message field) — match by class fallback
+        return null
+    }
+
+    /** Find + tap an element by hints. Returns {found, tapped, x, y}. */
+    private fun tapByHints(a: MabAccessibilityService, hints: JSONObject?): JSONObject {
+        val el = findByHints(a, hints)
+        if (el == null) return JSONObject().put("found", false).put("tapped", false)
+        val ok = a.gestureTap(el.optInt("x"), el.optInt("y"))
+        return JSONObject().put("found", true).put("tapped", ok)
+            .put("x", el.optInt("x")).put("y", el.optInt("y"))
+    }
+
+    /** v2.5.15: social-open — open a social app and report readiness. */
+    private fun socialOpen(ctx: Context, args: JSONObject): JSONObject {
+        val app = args.optString("app").lowercase()
+        val profile = socialProfile(app)
+        val pkg = profile.optString("package")
+        if (pkg.isEmpty()) throw OpException("VALIDATION", "unsupported app: $app (whatsapp/telegram/instagram)")
+        val fg = screenSummary(60).optString("foreground", "")
+        if (fg != pkg) {
+            openApp(ctx, pkg)
+            humanDelay(1500, 3000)
+        } else {
+            humanDelay(600, 1400)
+        }
+        val sum = screenSummary(120)
+        return JSONObject()
+            .put("app", app)
+            .put("package", pkg)
+            .put("label", profile.optString("label", app))
+            .put("opened", true)
+            .put("foreground", sum.optString("foreground", ""))
+            .put("fingerprint", sum.optString("fingerprint", ""))
+            .put("nodes", sum.optInt("nodes", 0))
+            .put("note", "login required if fingerprint empty / login screen visible — user must log in once (phone verification)")
+    }
+
+    /** v2.5.15: social-status — is the app foreground and ready (logged in)? */
+    private fun socialStatus(args: JSONObject): JSONObject {
+        val app = args.optString("app").lowercase()
+        val profile = socialProfile(app)
+        val pkg = profile.optString("package")
+        if (pkg.isEmpty()) throw OpException("VALIDATION", "unsupported app: $app")
+        val sum = screenSummary(120)
+        val fg = sum.optString("foreground", "")
+        const val ready = fg == pkg && sum.optInt("nodes", 0) > 0
+        return JSONObject()
+            .put("app", app).put("package", pkg)
+            .put("foreground", fg)
+            .put("ready", ready)
+            .put("nodes", sum.optInt("nodes", 0))
+            .put("fingerprint", sum.optString("fingerprint", ""))
+    }
+
+    /** v2.5.15: social-send — the core: open app → navigate to chat → type like a
+     *  human → send → verify → back. Returns full trace so the agent can verify. */
+    private fun socialSend(ctx: Context, args: JSONObject): JSONObject {
+        val app = args.optString("app").lowercase()
+        val to = args.optString("to").trim()
+        val text = args.optString("text")
+        if (app.isEmpty()) throw OpException("VALIDATION", "app आवश्यक है (whatsapp/telegram/instagram)")
+        if (to.isEmpty()) throw OpException("VALIDATION", "to (recipient) आवश्यक है")
+        if (text.isEmpty() || text.length > 2000) throw OpException("VALIDATION", "text 1–2000 अक्षर चाहिए")
+        val profile = socialProfile(app)
+        val pkg = profile.optString("package")
+        if (pkg.isEmpty()) throw OpException("VALIDATION", "unsupported app: $app")
+        val a = a11y()
+        val trace = JSONArray()
+
+        // 1. ensure app foreground
+        val fg = screenSummary(60).optString("foreground", "")
+        if (fg != pkg) {
+            openApp(ctx, pkg)
+            humanDelay(1500, 3000)
+            trace.put(JSONObject().put("step", "open").put("ok", true))
+        }
+        // 2. reading pause (human observes screen)
+        humanDelay(800, 2200)
+
+        // 3. (Instagram) open DM inbox first
+        val dmOpen = profile.optJSONObject("dmOpen")
+        if (dmOpen != null) {
+            val t = tapByHints(a, dmOpen)
+            trace.put(JSONObject().put("step", "dm_open").put("ok", t.optBoolean("tapped", false)))
+            humanDelay(1200, 2600)
+        }
+        // 4. open search
+        val sOpen = tapByHints(a, profile.optJSONObject("searchOpen"))
+        trace.put(JSONObject().put("step", "search_open").put("ok", sOpen.optBoolean("tapped", false)))
+        humanDelay(700, 1600)
+
+        // 5. type recipient in search field
+        val sf = profile.optJSONObject("searchField")
+        if (sf != null) {
+            a.inputElement(to, "replace", sf.optString("text", null), sf.optString("desc", null),
+                sf.optString("id", null), sf.optString("class", null), sf.optBoolean("exact", false))
+            trace.put(JSONObject().put("step", "search_type").put("ok", true))
+            humanDelay(700, 1600)
+        }
+
+        // 6. tap recipient result (by name) — scroll to find if off-screen
+        val recipient = a.elementInfo(to, null, null, null, false)
+        var tappedRecipient = false
+        if (recipient != null) {
+            tappedRecipient = a.gestureTap(recipient.optInt("x"), recipient.optInt("y"))
+        } else {
+            // scroll to find the contact in the list
+            a.scrollToElement("down", to, null, null, null, false, 6)
+            val r2 = a.elementInfo(to, null, null, null, false)
+            if (r2 != null) tappedRecipient = a.gestureTap(r2.optInt("x"), r2.optInt("y"))
+        }
+        trace.put(JSONObject().put("step", "select_recipient").put("ok", tappedRecipient))
+        humanDelay(1000, 2500) // wait for chat to open
+
+        // 7. reading pause in the conversation (human reads before replying)
+        humanDelay(600, 1800)
+
+        // 8. type the message — human-like (chunked typing OR instant + typing-duration pause)
+        val mf = profile.optJSONObject("messageField")
+        if (mf == null) throw OpException("NO_PROFILE", "message field not defined for $app")
+        val typeMode = args.optString("typeMode", "human")
+        val typeRes = if (typeMode == "chunked") {
+            a.typeChunked(text, 4, 60, 160,
+                mf.optString("text", null), mf.optString("desc", null),
+                mf.optString("id", null), mf.optString("class", null), mf.optBoolean("exact", false))
+        } else {
+            a.inputElement(text, "replace", mf.optString("text", null), mf.optString("desc", null),
+                mf.optString("id", null), mf.optString("class", null), mf.optBoolean("exact", false))
+        }
+        trace.put(JSONObject().put("step", "type_message").put("ok", typeRes.optBoolean("typed", false)))
+        // typing-duration pause (mimics human typing before pressing send)
+        val typeMs = typingDuration(text)
+        try { Thread.sleep(typeMs) } catch (_: Exception) {}
+
+        // 9. tap send
+        val sendEl = findByHints(a, profile.optJSONObject("sendButton"))
+        var sent = false
+        if (sendEl != null) {
+            sent = a.gestureTap(sendEl.optInt("x"), sendEl.optInt("y"))
+        }
+        trace.put(JSONObject().put("step", "send").put("ok", sent))
+        humanDelay(800, 2000)
+
+        // 10. back to chat list (optional)
+        if (args.optBoolean("back", true)) {
+            a.globalBack()
+            humanDelay(400, 900)
+        }
+
+        return JSONObject()
+            .put("sent", sent)
+            .put("app", app)
+            .put("to", to)
+            .put("text", text.take(120))
+            .put("tappedRecipient", tappedRecipient)
+            .put("typeMode", typeMode)
+            .put("typingMs", typeMs)
+            .put("trace", trace)
+    }
+
+    /** v2.5.15: social-read — open app + extract recent chat rows (best-effort, generic). */
+    private fun socialRead(ctx: Context, args: JSONObject): JSONObject {
+        val app = args.optString("app").lowercase()
+        val profile = socialProfile(app)
+        val pkg = profile.optString("package")
+        if (pkg.isEmpty()) throw OpException("VALIDATION", "unsupported app: $app")
+        val limit = args.optInt("limit", 15).coerceIn(1, 50)
+        val fg = screenSummary(60).optString("foreground", "")
+        if (fg != pkg) {
+            openApp(ctx, pkg)
+            humanDelay(1500, 3000)
+        }
+        val snap = a11y().snapshot(400)
+        val nodes = snap.optJSONArray("nodes") ?: JSONArray()
+        val chats = JSONArray()
+        var count = 0
+        for (i in 0 until nodes.length() && count < limit) {
+            val n = nodes.optJSONObject(i) ?: continue
+            val txt = n.optString("text", "").trim()
+            if (txt.isEmpty()) continue
+            if (n.optBoolean("clickable", false) || n.optBoolean("editable", false)) {
+                chats.put(JSONObject()
+                    .put("name", txt.take(60))
+                    .put("id", n.optString("id", ""))
+                    .put("x", n.optInt("x", 0)).put("y", n.optInt("y", 0)))
+                count++
+            }
+        }
+        return JSONObject()
+            .put("app", app).put("package", pkg)
+            .put("chats", chats).put("count", chats.length())
     }
 
     private fun notifications(args: JSONObject): JSONObject {

@@ -209,6 +209,17 @@ async function ensureMacroBucket() {
   }
   throw new HubError(500, "STORAGE", `bucket create failed ${r.status}: ${txt.slice(0, 300)}`);
 }
+const SOCIAL_PROFILES_DOC = {
+  version: "2.5.15",
+  approach: "a11y-based automation on a real device \u2014 undetectable (message identical to manual). Humanizer layer (randomized jitter, typing simulation, reading pauses) keeps behavior patterns human.",
+  login_note: "Login (phone verification / OTP) is a one-time user handoff. Once the app is logged in on the device, the agent drives the logged-in app. Use mab_social_status to check readiness.",
+  humanizer: { typing: "~40 WPM, chunked or duration-based", jitter: "randomized delays 400\u20133000ms between actions", reading_pause: "observes screen before acting" },
+  apps: {
+    whatsapp: { package: "com.whatsapp", flow: ["open", "search_open", "search_type", "select_recipient", "type_message", "send", "back"], selectors: { searchOpen: "desc=Search / id=action_bar_search", searchField: "id=search_field_edit_text", messageField: "id=entry", sendButton: "id=send" } },
+    telegram: { package: "org.telegram.messenger", flow: ["open", "search_open", "search_type", "select_recipient", "type_message", "send", "back"], selectors: { searchOpen: "desc=Search / id=search_bar", searchField: "id=search_edit_text", messageField: "id=message_input_field", sendButton: "desc=Send / id=send_message_button" } },
+    instagram: { package: "com.instagram.android", flow: ["open", "dm_open", "search_open", "search_type", "select_recipient", "type_message", "send", "back"], selectors: { dmOpen: "desc=Messages", searchOpen: "desc=Search", searchField: "desc=Search", messageField: "id=message_text_field", sendButton: "desc=Send" } }
+  }
+};
 async function getDeviceRow() {
   const r = await dbRest("mab_devices?device_id=eq.default&select=*");
   if (!r.ok) return null;
@@ -1100,6 +1111,11 @@ const MCP_TOOLS = [
   { name: "mab_macro_list", description: "Saved macros ki list return \u0915\u0930\u094B\u0964", inputSchema: { type: "object", properties: {} } },
   { name: "mab_macro_play", description: "Ek saved macro ko replay \u0915\u0930\u094B (full sequence execute karo)\u0964", inputSchema: { type: "object", required: ["name"], properties: { name: { type: "string" }, continueOnError: { type: "boolean" } } } },
   { name: "mab_macro_delete", description: "Ek saved macro delete \u0915\u0930\u094B\u0964", inputSchema: { type: "object", required: ["name"], properties: { name: { type: "string" } } } },
+  { name: "mab_social_open", description: "Social app (whatsapp/telegram/instagram) kholo aur readiness report do \u2014 agent apne account ko khol sake (login ek baar user kraega, phir agent drive karega)\u0964", inputSchema: { type: "object", required: ["app"], properties: { app: { type: "string", enum: ["whatsapp", "telegram", "instagram"] } } } },
+  { name: "mab_social_send", description: "Social app me kisi contact ko normal insan ki tarah message bhejdo \u2014 app kholo, chat kholo, human-like typing se text likho, send karo, verify karo (full trace return karo)\u0964", inputSchema: { type: "object", required: ["app", "to", "text"], properties: { app: { type: "string", enum: ["whatsapp", "telegram", "instagram"] }, to: { type: "string", description: "recipient name / contact" }, text: { type: "string", description: "message text (1\u20132000 chars)" }, typeMode: { type: "string", enum: ["human", "chunked"] }, back: { type: "boolean" } } } },
+  { name: "mab_social_read", description: "Social app me recent chats ki list read karo (best-effort, generic extraction) \u2014 agent conversations dekh sake\u0964", inputSchema: { type: "object", required: ["app"], properties: { app: { type: "string", enum: ["whatsapp", "telegram", "instagram"] }, limit: { type: "number" } } } },
+  { name: "mab_social_status", description: "Social app ke foreground/ready status check karo \u2014 logged-in hai ki nahi, nodes/fingerprint report do\u0964", inputSchema: { type: "object", required: ["app"], properties: { app: { type: "string", enum: ["whatsapp", "telegram", "instagram"] } } } },
+  { name: "mab_social_profiles", description: "Supported social apps ke element selectors + flow ki documentation do \u2014 agent ko pata chale ki kis app me kaun sa element use hoga (profiles refine-able hai)\u0964", inputSchema: { type: "object", properties: {} } },
   { name: "mab_multi_op", description: "Device-side batch \u2014 nhi\u1EC1u op device \u092A\u0930 \u090F\u0915 \u0939\u0940 \u0915\u0949\u0932 \u092E\u0947\u0902 \u091A\u0932\u093E\u090F\u0901 (hub round-trips \u0915\u0947 \u092C\u091C\u093E\u092F fastest path, tap+screen+tap \u090F\u0915 \u0938\u093E\u0925)\u0964", inputSchema: { type: "object", required: ["steps"], properties: { steps: { type: "array" } } } },
   { name: "mab_screenshot_latest", description: "\u0915\u094D\u0932\u093E\u0909\u0921 \u0915\u0948\u0936 \u0938\u0947 \u0928\u0935\u0940\u0928\u0924\u092E \u0938\u094D\u0915\u094D\u0930\u0940\u0928\u0936\u0949\u091F \u0924\u0941\u0930\u0902\u0924 \u0932\u0947\u0902 (live screen viewing \u2014 fastest path, \u0915\u094B\u0908 \u092B\u094B\u0928 round-trip \u0928\u0939\u0940\u0902)\u0964", inputSchema: { type: "object", properties: {} } },
   { name: "mab_screen_push", description: "\u092B\u094B\u0928 \u0938\u0947 \u090F\u0915 \u0938\u094D\u0915\u094D\u0930\u0940\u0928\u0936\u0949\u091F \u0915\u094D\u0932\u093E\u0909\u0921 \u0915\u0948\u0936 \u092E\u0947\u0902 \u0921\u093E\u0932\u0947\u0902 (device-side push, live viewer \u0915\u0947 \u0932\u093F\u090F)\u0964", inputSchema: { type: "object", required: ["base64"], properties: { base64: { type: "string" }, width: { type: "number" }, height: { type: "number" }, via: { type: "string" } } } },
@@ -1184,6 +1200,10 @@ const TOOL_TO_OP = {
   mab_copy_element_text: "copy-element-text",
   mab_auto_act: "auto-act",
   mab_smart_input: "smart-input",
+  mab_social_open: "social-open",
+  mab_social_send: "social-send",
+  mab_social_read: "social-read",
+  mab_social_status: "social-status",
   mab_observe: "observe",
   mab_element_screenshot: "element-screenshot",
   mab_screenshot_latest: "screenshot-latest",
@@ -1264,6 +1284,7 @@ async function callMcpTool(name, args) {
   if (name === "mab_macro_list") return { content: [{ type: "text", text: JSON.stringify(await handleMacroList()) }] };
   if (name === "mab_macro_play") return { content: [{ type: "text", text: JSON.stringify(await handleMacroPlay(args)) }] };
   if (name === "mab_macro_delete") return { content: [{ type: "text", text: JSON.stringify(await handleMacroDelete(args)) }] };
+  if (name === "mab_social_profiles") return { content: [{ type: "text", text: JSON.stringify(SOCIAL_PROFILES_DOC) }] };
   if (name === "mab_vision") {
     const shot = await executeOp("screenshot", { maxWidth: 720, quality: 55 });
     const [ocrRes, sumRes] = await Promise.all([
