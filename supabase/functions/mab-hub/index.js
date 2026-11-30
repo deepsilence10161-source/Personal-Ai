@@ -661,6 +661,57 @@ async function handleAct(args) {
   }
   return out;
 }
+async function handleWaitFor(args) {
+  const timeoutMs = Number(args.timeoutMs || 8e3);
+  const pollMs = Number(args.pollMs || 250);
+  const cond = String(args.condition || "text");
+  const start = Date.now();
+  let lastFp = "";
+  while (Date.now() - start < timeoutMs) {
+    try {
+      if (cond === "text" && args.text) {
+        const f = await executeOp("find", { text: String(args.text), maxResults: 1 });
+        if (f.matches?.length)
+          return { ok: true, condition: "text", waitedMs: Date.now() - start, matches: f.matches.length };
+      } else if (cond === "element" && (args.text || args.desc || args.id)) {
+        const f = await executeOp("find", { text: args.text ? String(args.text) : void 0, desc: args.desc ? String(args.desc) : void 0, id: args.id ? String(args.id) : void 0, maxResults: 1 });
+        if (f.matches?.length)
+          return { ok: true, condition: "element", waitedMs: Date.now() - start };
+      } else if (cond === "clear" && args.text) {
+        const f = await executeOp("find", { text: String(args.text), maxResults: 1 });
+        if (!f.matches?.length)
+          return { ok: true, condition: "clear", waitedMs: Date.now() - start };
+      } else if (cond === "change" || cond === "screen") {
+        const s = await executeOp("screen-summary", { maxNodes: 60 });
+        const fp = String(s?.fingerprint || "");
+        if (fp && fp !== lastFp)
+          return { ok: true, condition: "change", waitedMs: Date.now() - start, from: lastFp, to: fp };
+        if (fp) lastFp = fp;
+      } else {
+        return { ok: false, error: `unknown condition: ${cond}` };
+      }
+    } catch {
+    }
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+  return { ok: false, condition: cond, waitedMs: Date.now() - start, timedOut: true };
+}
+async function handleNavigate(args) {
+  const app = String(args.app || "");
+  if (!app) throw new HubError(400, "VALIDATION", "navigate \u0915\u0947 \u0932\u093F\u090F app \u0928\u093E\u092E/package \u0906\u0935\u0936\u094D\u092F\u0915 \u0939\u0948");
+  let pkg = app;
+  if (!app.includes(".")) {
+    const apps = await executeOp("apps-list", {});
+    const list = apps?.apps || apps || [];
+    const q = app.toLowerCase();
+    const hit = list.find((a) => String(a.name || "").toLowerCase().includes(q) || String(a.package || "").toLowerCase().includes(q));
+    if (hit) pkg = String(hit.package || app);
+  }
+  await executeOp("open-app", { app: pkg });
+  await executeOp("settle", { maxWaitMs: 4e3 });
+  const sum = await executeOp("screen-summary", { maxNodes: 100 }).catch(() => null);
+  return { app: pkg, opened: true, summary: sum };
+}
 async function handleMultiAction(args) {
   const steps = args.steps;
   if (!Array.isArray(steps) || steps.length < 1 || steps.length > 10) {
@@ -884,6 +935,8 @@ const MCP_TOOLS = [
   { name: "mab_copy_element_text", description: "A11y tree \u0938\u0947 element t\xECm kar uske text \u0915\u094B clipboard \u092E\u0947\u0902 copy \u0915\u0930\u0947\u0902 (agent data extraction)\u0964", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" } } } },
   { name: "mab_multi_action", description: "\u090F\u0915 \u0939\u0940 \u0915\u0949\u0932 \u092E\u0947\u0902 1\u201310 \u0915\u094D\u0930\u092E\u092C\u0926\u094D\u0927 \u0915\u094D\u0930\u093F\u092F\u093E\u090F\u0901 \u091A\u0932\u093E\u090F\u0901\u0964", inputSchema: { type: "object", required: ["steps"], properties: { steps: { type: "array" }, continueOnError: { type: "boolean" } } } },
   { name: "mab_act", description: "Agent act+verify primitive \u2014 element resolve kar action (tap/input/long-press/scroll/paste) \u0915\u0930\u094B, settle \u0915\u0930\u094B, \u0914\u0930 verification snapshot (summary + screenshot) \u090F\u0915\u094D\u0915 \u0939\u0940 round-trip \u092E\u0947\u0902 \u0935\u093E\u092A\u0938 \u092A\u093E\u0913\u0964", inputSchema: { type: "object", properties: { action: { type: "string", enum: ["tap", "input", "long-press", "scroll", "paste"] }, text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, x: { type: "number" }, y: { type: "number" }, actionText: { type: "string" }, mode: { type: "string" }, direction: { type: "string" }, durationMs: { type: "number" }, settleMs: { type: "number" }, verify: { type: "boolean" } } } },
+  { name: "mab_wait_for", description: "condition true hone \u0924\u0915 poll \u0915\u0930\u094B \u2014 text/element appear, screen change, ya text clear\u0964 Agent \u0915\u093E 'ready ho jao' primitive\u0964", inputSchema: { type: "object", required: ["condition"], properties: { condition: { type: "string", enum: ["text", "element", "change", "clear"] }, text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, timeoutMs: { type: "number" }, pollMs: { type: "number" } } } },
+  { name: "mab_navigate", description: "App ko friendly name ya package se open \u0915\u0930\u094B, settle \u0915\u0930\u094B, aur loaded state (summary) verify \u0915\u0930\u094B\u0964", inputSchema: { type: "object", required: ["app"], properties: { app: { type: "string" } } } },
   { name: "mab_multi_op", description: "Device-side batch \u2014 nhi\u1EC1u op device \u092A\u0930 \u090F\u0915 \u0939\u0940 \u0915\u0949\u0932 \u092E\u0947\u0902 \u091A\u0932\u093E\u090F\u0901 (hub round-trips \u0915\u0947 \u092C\u091C\u093E\u092F fastest path, tap+screen+tap \u090F\u0915 \u0938\u093E\u0925)\u0964", inputSchema: { type: "object", required: ["steps"], properties: { steps: { type: "array" } } } },
   { name: "mab_screenshot_latest", description: "\u0915\u094D\u0932\u093E\u0909\u0921 \u0915\u0948\u0936 \u0938\u0947 \u0928\u0935\u0940\u0928\u0924\u092E \u0938\u094D\u0915\u094D\u0930\u0940\u0928\u0936\u0949\u091F \u0924\u0941\u0930\u0902\u0924 \u0932\u0947\u0902 (live screen viewing \u2014 fastest path, \u0915\u094B\u0908 \u092B\u094B\u0928 round-trip \u0928\u0939\u0940\u0902)\u0964", inputSchema: { type: "object", properties: {} } },
   { name: "mab_screen_push", description: "\u092B\u094B\u0928 \u0938\u0947 \u090F\u0915 \u0938\u094D\u0915\u094D\u0930\u0940\u0928\u0936\u0949\u091F \u0915\u094D\u0932\u093E\u0909\u0921 \u0915\u0948\u0936 \u092E\u0947\u0902 \u0921\u093E\u0932\u0947\u0902 (device-side push, live viewer \u0915\u0947 \u0932\u093F\u090F)\u0964", inputSchema: { type: "object", required: ["base64"], properties: { base64: { type: "string" }, width: { type: "number" }, height: { type: "number" }, via: { type: "string" } } } },
@@ -1035,6 +1088,8 @@ async function callMcpTool(name, args) {
   if (name === "mab_find_tap") return { content: [{ type: "text", text: JSON.stringify(await handleFindTap(args)) }] };
   if (name === "mab_multi_action") return { content: [{ type: "text", text: JSON.stringify(await handleMultiAction(args)) }] };
   if (name === "mab_act") return { content: [{ type: "text", text: JSON.stringify(await handleAct(args)) }] };
+  if (name === "mab_wait_for") return { content: [{ type: "text", text: JSON.stringify(await handleWaitFor(args)) }] };
+  if (name === "mab_navigate") return { content: [{ type: "text", text: JSON.stringify(await handleNavigate(args)) }] };
   if (name === "mab_vision") {
     const shot = await executeOp("screenshot", { maxWidth: 720, quality: 55 });
     const [ocrRes, sumRes] = await Promise.all([

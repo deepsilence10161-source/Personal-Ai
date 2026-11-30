@@ -759,6 +759,64 @@ async function handleAct(args: Record<string, unknown>) {
   return out;
 }
 
+/** v2.5: wait until a condition holds — text/element appears, screen changes, or text clears.
+ *  Hub-side polling over existing device ops (no new device code). The agent's "wait until ready". */
+async function handleWaitFor(args: Record<string, unknown>) {
+  const timeoutMs = Number(args.timeoutMs || 8000);
+  const pollMs = Number(args.pollMs || 250);
+  const cond = String(args.condition || "text");
+  const start = Date.now();
+  let lastFp = "";
+  while (Date.now() - start < timeoutMs) {
+    try {
+      if (cond === "text" && args.text) {
+        const f = await executeOp("find", { text: String(args.text), maxResults: 1 });
+        if ((f.matches as unknown[])?.length)
+          return { ok: true, condition: "text", waitedMs: Date.now() - start, matches: (f.matches as unknown[]).length };
+      } else if (cond === "element" && (args.text || args.desc || args.id)) {
+        const f = await executeOp("find", { text: args.text ? String(args.text) : undefined, desc: args.desc ? String(args.desc) : undefined, id: args.id ? String(args.id) : undefined, maxResults: 1 });
+        if ((f.matches as unknown[])?.length)
+          return { ok: true, condition: "element", waitedMs: Date.now() - start };
+      } else if (cond === "clear" && args.text) {
+        const f = await executeOp("find", { text: String(args.text), maxResults: 1 });
+        if (!(f.matches as unknown[])?.length)
+          return { ok: true, condition: "clear", waitedMs: Date.now() - start };
+      } else if (cond === "change" || cond === "screen") {
+        const s = await executeOp("screen-summary", { maxNodes: 60 });
+        const fp = String((s as Record<string, unknown>)?.fingerprint || "");
+        if (fp && fp !== lastFp)
+          return { ok: true, condition: "change", waitedMs: Date.now() - start, from: lastFp, to: fp };
+        if (fp) lastFp = fp;
+      } else {
+        return { ok: false, error: `unknown condition: ${cond}` };
+      }
+    } catch { /* keep polling */ }
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+  return { ok: false, condition: cond, waitedMs: Date.now() - start, timedOut: true };
+}
+
+/** v2.5: open an app by friendly name or package, settle, and return a summary (verify loaded). */
+async function handleNavigate(args: Record<string, unknown>) {
+  const app = String(args.app || "");
+  if (!app) throw new HubError(400, "VALIDATION", "navigate के लिए app नाम/package आवश्यक है");
+  let pkg = app;
+  // Friendly name (no dot) → resolve package from apps-list
+  if (!app.includes(".")) {
+    const apps = await executeOp("apps-list", {});
+    const list = (apps as Record<string, unknown>)?.apps as Array<Record<string, unknown>> | undefined
+      || (apps as unknown[]) as Array<Record<string, unknown>> || [];
+    const q = app.toLowerCase();
+    const hit = list.find((a) =>
+      String(a.name || "").toLowerCase().includes(q) || String(a.package || "").toLowerCase().includes(q));
+    if (hit) pkg = String(hit.package || app);
+  }
+  await executeOp("open-app", { app: pkg });
+  await executeOp("settle", { maxWaitMs: 4000 });
+  const sum = await executeOp("screen-summary", { maxNodes: 100 }).catch(() => null);
+  return { app: pkg, opened: true, summary: sum };
+}
+
 async function handleMultiAction(args: Record<string, unknown>) {
   const steps = args.steps as Array<{ op: string; args?: Record<string, unknown> }>;
   if (!Array.isArray(steps) || steps.length < 1 || steps.length > 10) {
@@ -988,6 +1046,8 @@ const MCP_TOOLS = [
   { name: "mab_copy_element_text", description: "A11y tree से element tìm kar uske text को clipboard में copy करें (agent data extraction)।", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" } } } },
   { name: "mab_multi_action", description: "एक ही कॉल में 1–10 क्रमबद्ध क्रियाएँ चलाएँ।", inputSchema: { type: "object", required: ["steps"], properties: { steps: { type: "array" }, continueOnError: { type: "boolean" } } } },
   { name: "mab_act", description: "Agent act+verify primitive — element resolve kar action (tap/input/long-press/scroll/paste) करो, settle करो, और verification snapshot (summary + screenshot) एक्क ही round-trip में वापस पाओ।", inputSchema: { type: "object", properties: { action: { type: "string", enum: ["tap", "input", "long-press", "scroll", "paste"] }, text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, x: { type: "number" }, y: { type: "number" }, actionText: { type: "string" }, mode: { type: "string" }, direction: { type: "string" }, durationMs: { type: "number" }, settleMs: { type: "number" }, verify: { type: "boolean" } } } },
+  { name: "mab_wait_for", description: "condition true hone तक poll करो — text/element appear, screen change, ya text clear। Agent का 'ready ho jao' primitive।", inputSchema: { type: "object", required: ["condition"], properties: { condition: { type: "string", enum: ["text", "element", "change", "clear"] }, text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, timeoutMs: { type: "number" }, pollMs: { type: "number" } } } },
+  { name: "mab_navigate", description: "App ko friendly name ya package se open करो, settle करो, aur loaded state (summary) verify करो।", inputSchema: { type: "object", required: ["app"], properties: { app: { type: "string" } } } },
   { name: "mab_multi_op", description: "Device-side batch — nhiều op device पर एक ही कॉल में चलाएँ (hub round-trips के बजाय fastest path, tap+screen+tap एक साथ)।", inputSchema: { type: "object", required: ["steps"], properties: { steps: { type: "array" } } } },
   { name: "mab_screenshot_latest", description: "क्लाउड कैश से नवीनतम स्क्रीनशॉट तुरंत लें (live screen viewing — fastest path, कोई फोन round-trip नहीं)।", inputSchema: { type: "object", properties: {} } },
   { name: "mab_screen_push", description: "फोन से एक स्क्रीनशॉट क्लाउड कैश में डालें (device-side push, live viewer के लिए)।", inputSchema: { type: "object", required: ["base64"], properties: { base64: { type: "string" }, width: { type: "number" }, height: { type: "number" }, via: { type: "string" } } } },
@@ -1142,6 +1202,8 @@ async function callMcpTool(name: string, args: Record<string, unknown>) {
   if (name === "mab_find_tap") return { content: [{ type: "text", text: JSON.stringify(await handleFindTap(args)) }] };
   if (name === "mab_multi_action") return { content: [{ type: "text", text: JSON.stringify(await handleMultiAction(args)) }] };
   if (name === "mab_act") return { content: [{ type: "text", text: JSON.stringify(await handleAct(args)) }] };
+  if (name === "mab_wait_for") return { content: [{ type: "text", text: JSON.stringify(await handleWaitFor(args)) }] };
+  if (name === "mab_navigate") return { content: [{ type: "text", text: JSON.stringify(await handleNavigate(args)) }] };
   if (name === "mab_vision") {
     // Unified vision state: screenshot + OCR + screen summary in one tool call
     const shot = await executeOp("screenshot", { maxWidth: 720, quality: 55 });
