@@ -920,14 +920,18 @@ async function handleMacroSave(args: Record<string, unknown>) {
 
 async function handleMacroList() {
   await ensureMacroBucket();
-  const r = await storageOp(`${MACRO_BUCKET}?prefix=${MACRO_PREFIX}&limit=100`);
-  const rows = await r.json().catch(() => []);
-  const items = Array.isArray(rows) ? rows : [];
-  const macros = items.map((it: { name?: string; metadata?: { updated_at?: string } }) => ({
-    name: String(it.name || "").replace(/\.json$/, "").replace(MACRO_PREFIX, ""),
-    updated_at: it.metadata?.updated_at || null,
-  }));
-  return { macros };
+  // List all objects in the macros bucket (no prefix → everything)
+  const r = await storageOp(`${MACRO_BUCKET}`);
+  let items: Array<{ name?: string; metadata?: { updated_at?: string } }> = [];
+  try {
+    const rows = await r.json();
+    items = Array.isArray(rows) ? rows : (rows?.objects || rows?.data || []);
+  } catch { /* empty */ }
+  const macros = items
+    .map((it) => String(it.name || "").replace(/\.json$/, ""))
+    .filter((n) => n.length > 0)
+    .map((name) => ({ name, updated_at: null }));
+  return { macros, count: macros.length };
 }
 
 async function handleMacroDelete(args: Record<string, unknown>) {

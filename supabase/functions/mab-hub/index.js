@@ -810,14 +810,15 @@ async function handleMacroSave(args) {
 }
 async function handleMacroList() {
   await ensureMacroBucket();
-  const r = await storageOp(`${MACRO_BUCKET}?prefix=${MACRO_PREFIX}&limit=100`);
-  const rows = await r.json().catch(() => []);
-  const items = Array.isArray(rows) ? rows : [];
-  const macros = items.map((it) => ({
-    name: String(it.name || "").replace(/\.json$/, "").replace(MACRO_PREFIX, ""),
-    updated_at: it.metadata?.updated_at || null
-  }));
-  return { macros };
+  const r = await storageOp(`${MACRO_BUCKET}`);
+  let items = [];
+  try {
+    const rows = await r.json();
+    items = Array.isArray(rows) ? rows : rows?.objects || rows?.data || [];
+  } catch {
+  }
+  const macros = items.map((it) => String(it.name || "").replace(/\.json$/, "")).filter((n) => n.length > 0).map((name) => ({ name, updated_at: null }));
+  return { macros, count: macros.length };
 }
 async function handleMacroDelete(args) {
   await ensureMacroBucket();
