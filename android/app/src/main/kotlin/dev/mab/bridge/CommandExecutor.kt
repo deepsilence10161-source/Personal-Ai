@@ -230,6 +230,7 @@ object CommandExecutor {
             "app-info" -> return appInfo(ctx, args.optString("app"))
             "clipboard-read" -> return clipboardRead(ctx)
             "clipboard-write" -> return clipboardWrite(ctx, args)
+            "copy-element-text" -> return copyElementText(ctx, args)
             "files-list" -> return filesList(ctx, args)
             "notifications" -> return notifications(args)
             "notifications-dismiss" -> return notificationsDismiss(ctx, args)
@@ -1038,6 +1039,19 @@ object CommandExecutor {
         val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("mab", text))
         return JSONObject().put("done", true)
+    }
+
+    /** v2.5: find an element and copy its text to clipboard (agent data extraction). */
+    private fun copyElementText(ctx: Context, args: JSONObject): JSONObject {
+        val info = a11y().elementInfo(
+            args.optString("text", null), args.optString("desc", null),
+            args.optString("id", null), args.optString("class", null),
+            args.optBoolean("exact", false)
+        ) ?: throw OpException("NOT_FOUND", "copy-element-text: element न मिली")
+        val txt = info.optString("text", "")
+        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("mab", txt))
+        return JSONObject().put("copied", true).put("text", txt).put("clipboard", true)
     }
 
     private fun notifications(args: JSONObject): JSONObject {
