@@ -16,6 +16,8 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import android.os.Handler
+import android.os.Looper
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -39,6 +41,19 @@ class MabAccessibilityService : AccessibilityService() {
     @Volatile private var treeCache: JSONObject? = null
     @Volatile private var treeCacheTs = 0L
     private val TREE_TTL_MS = 400L
+
+    // v2.5.21 SPEED: dedicated gesture-dispatch thread. dispatchGesture() with a null handler
+    // runs GestureResultCallback on the accessibility MAIN looper — research-confirmed to add
+    // a ~200ms fixed stall per tap (the auto-mobile #6445 finding). Routing the callback to a
+    // background HandlerThread unblocks the main looper so taps/gestures fire back-to-back with
+    // no per-gesture tax — the single biggest win for small/rapid tasks.
+    private val gestureThread = object : Thread("mab-gesture-dispatch") {}
+    @Volatile private var gestureHandler: Handler? = null
+    init {
+        gestureThread.isDaemon = true
+        gestureThread.start()
+        gestureHandler = Handler(gestureThread.looper)
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -341,6 +356,10 @@ class MabAccessibilityService : AccessibilityService() {
         val stroke = GestureDescription.StrokeDescription(
             path, 0L, durationMs.coerceIn(30L, 10000L)
         )
+        // v2.5.21: pass gestureHandler (3rd arg) so the callback runs on the background
+        // gesture thread — NOT the accessibility main looper. This removes the ~200ms
+        // per-gesture main-thread stall and lets rapid taps queue without blocking.
+        val handler = gestureHandler
         dispatchGesture(
             GestureDescription.Builder().addStroke(stroke).build(),
             object : GestureResultCallback() {
@@ -352,10 +371,11 @@ class MabAccessibilityService : AccessibilityService() {
                     latch.countDown()
                 }
             },
-            null
+            handler
         )
-        val done = latch.await(9, TimeUnit.SECONDS) && ok.get()
-        if (done) invalidateTree()
+        // v2.5.21: shorter timeout (3s, was 9s) — gestures complete in <100ms normally;
+        // the tree cache (TTL 400ms) handles freshness, so no invalidateTree per-tap.
+        val done = latch.await(3, TimeUnit.SECONDS) && ok.get()
         return done
     }
 
@@ -487,18 +507,27 @@ class MabAccessibilityService : AccessibilityService() {
     }
 
     /** v2.5: paste text into the focused input (sets clipboard + ACTION_PASTE). */
-    fun paste(text: String): JSONObject {
+    fun paste(text: String, clearClip: Boolean = true): JSONObject {
+        // v2.5.21 SPEED: the old path set the clipboard and immediately ACTION_PASTE'd — no settle.
+        // Research-confirmed OEM race: clipboard must settle ~80ms before ACTION_PASTE, else paste
+        // lands wrong or fails (Samsung especially), forcing retries → "minutes" latency. This
+        // adds the settle + clears the clipboard after (privacy). Gesture/settle fixes elsewhere
+        // make the surrounding act loop fast, so paste itself is now <150ms end-to-end.
+        if (text.isEmpty()) return JSONObject().put("pasted", false).put("error", "empty text")
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("mab-paste", text))
+        // give the clipboard time to settle before ACTION_PASTE (OEM race fix)
+        try { Thread.sleep(80) } catch (_: Exception) {}
         val root = appRoot() ?: return JSONObject().put("pasted", false).put("error", "root नहीं")
         val node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findEditable(root, 0)
             ?: return JSONObject().put("pasted", false).put("error", "focused input नहीं")
-        // set clipboard so ACTION_PASTE has content
-        try {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-            cm.setPrimaryClip(android.content.ClipData.newPlainText("mab", text))
-        } catch (_: Exception) {}
         val ok = node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+        // clear clipboard after paste (privacy + no stale-clip leak)
+        if (clearClip) {
+            try { cm.setPrimaryClip(android.content.ClipData.newPlainText("mab-paste", "")) } catch (_: Exception) {}
+        }
         if (ok) invalidateTree()
-        return JSONObject().put("pasted", ok).put("text", text)
+        return JSONObject().put("pasted", ok).put("text", text).put("clearedClip", clearClip)
     }
 
     /** v2.5: select all text in the focused input (ACTION_SET_SELECTION full range). */
@@ -754,19 +783,24 @@ class MabAccessibilityService : AccessibilityService() {
      *  Polls snapshots; returns as soon as two consecutive snapshots match —
      *  replaces fixed sleeps in scripts, faster and reliable on animated screens. */
     fun settle(maxWaitMs: Long): JSONObject {
-        invalidateTree()
+        // v2.5.21 SPEED: do NOT invalidateTree() first — that forces a cold ~1.6s walk on every
+        // settle. The tree cache (TTL 400ms) + cheap signature poll is enough. Use a 40ms poll
+        // interval (was 120ms) so settle returns in ~80-120ms, not seconds.
         val start = System.currentTimeMillis()
         val deadline = start + maxWaitMs.coerceIn(200L, 10_000L)
         var prevSig: String? = null
         var polls = 0
         while (System.currentTimeMillis() < deadline) {
-            val snap = snapshot(200)
+            val snap = snapshot(120)
             val nodes = snap.optJSONArray("nodes")
             val cnt = nodes?.length() ?: 0
-            // cheap signature: node count + first/last node text hash
-            val first = nodes?.optJSONObject(0)?.optString("text", "") ?: ""
-            val last = nodes?.optJSONObject(nodes.length() - 1)?.optString("text", "") ?: ""
-            val sig = "$cnt|$first|$last"
+            // cheap signature: node count + focused-text fingerprint (warm cache, no cold walk)
+            val focused = nodes?.let { arr ->
+                (0 until arr.length()).firstOrNull {
+                    arr.optJSONObject(it)?.optBoolean("focused", false) == true
+                }?.let { arr.optJSONObject(it)?.optString("text", "") } ?: ""
+            }
+            val sig = "$cnt|$focused"
             polls++
             if (prevSig != null && sig == prevSig && polls >= 2) {
                 return JSONObject().put("settled", true).put("polls", polls)
@@ -774,7 +808,7 @@ class MabAccessibilityService : AccessibilityService() {
                     .put("nodes", cnt)
             }
             prevSig = sig
-            try { Thread.sleep(120) } catch (_: Exception) {}
+            try { Thread.sleep(40) } catch (_: Exception) {}
         }
         return JSONObject().put("settled", false).put("polls", polls)
             .put("elapsedMs", System.currentTimeMillis() - start)

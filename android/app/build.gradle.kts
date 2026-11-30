@@ -32,8 +32,8 @@ android {
         applicationId = "dev.mab.bridge"
         minSdk = 26
         targetSdk = 34
-        versionCode = 47
-        versionName = "2.5.20"
+        versionCode = 48
+        versionName = "2.5.21"
     }
 
     buildTypes {
