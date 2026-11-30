@@ -409,6 +409,58 @@ class MabAccessibilityService : AccessibilityService() {
         return obj
     }
 
+    /** v2.5: structured NESTED ui tree — hierarchy (containers/lists/buttons) so an agent
+     *  can plan container-level actions (scroll a list, tap a card) not just flat nodes. */
+    fun uiTree(maxNodes: Int, maxDepth: Int): JSONObject {
+        val max = maxNodes.coerceIn(20, 800)
+        val md = maxDepth.coerceIn(1, 30)
+        val root = appRoot()
+        val obj = JSONObject()
+        obj.put("width", displayWidth())
+        obj.put("height", displayHeight())
+        obj.put("foreground", lastPackage ?: root?.packageName?.toString() ?: "")
+        val counter = intArrayOf(0)
+        val children = JSONArray()
+        if (root != null) {
+            walkTree(root, children, max, md, 0, counter)
+        }
+        obj.put("children", children)
+        obj.put("nodeCount", counter[0])
+        obj.put("truncated", counter[0] >= max)
+        return obj
+    }
+
+    private fun walkTree(
+        node: AccessibilityNodeInfo, arr: JSONArray, max: Int, md: Int,
+        depth: Int, counter: IntArray
+    ) {
+        if (arr.length() >= max || depth > md) return
+        if (!node.isVisibleToUser) return
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        val o = JSONObject()
+        if (!rect.isEmpty) {
+            o.put("bounds", "[${rect.left},${rect.top}][${rect.right},${rect.bottom}]")
+            node.text?.let { o.put("text", if (node.isPassword) "•••" else it.toString().take(100)) }
+            node.contentDescription?.let { o.put("desc", it.toString().take(100)) }
+            node.viewIdResourceName?.let { o.put("id", it.substringAfter('/')) }
+            node.className?.let { o.put("class", it.toString().substringAfterLast('.')) }
+            if (node.isClickable) o.put("clickable", true)
+            if (node.isEditable) o.put("editable", true)
+            if (node.isScrollable) o.put("scrollable", true)
+            if (node.isFocused) o.put("focused", true)
+            if (node.isSelected) o.put("selected", true)
+            counter[0]++
+            arr.put(o)
+        }
+        val kids = JSONArray()
+        for (i in 0 until node.childCount) {
+            node.getChild(i)?.let { walkTree(it, kids, max, md, depth + 1, counter) }
+            if (kids.length() >= max) break
+        }
+        if (kids.length() > 0) o.put("children", kids)
+    }
+
     /** Invalidate the tree cache — call after any action or on UI change events. */
     fun invalidateTree() {
         synchronized(treeLock) {

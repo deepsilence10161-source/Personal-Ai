@@ -380,6 +380,9 @@ object CommandExecutor {
         if (op == "screen-summary") {
             return screenSummary(args.optInt("maxNodes", 140))
         }
+        if (op == "ui-tree") {
+            return a11y().uiTree(args.optInt("maxNodes", 300), args.optInt("maxDepth", 25))
+        }
 
         // शेष सभी UI/स्पर्श क्रियाएँ Accessibility से चलती हैं
         val a = a11y()
