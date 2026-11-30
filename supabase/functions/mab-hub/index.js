@@ -184,6 +184,30 @@ async function dbRest(path, init = {}) {
   };
   return await fetch(`${SUPABASE_URL}/rest/v1/${path}`, { ...init, headers });
 }
+async function runSql(sql) {
+  await fetch(`${SUPABASE_URL}/sql/v1/query`, {
+    method: "POST",
+    headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ query: sql })
+  });
+}
+let macrosTableReady = false;
+async function ensureMacrosTable() {
+  if (macrosTableReady) return;
+  await runSql(`CREATE TABLE IF NOT EXISTS mab_macros (
+    id uuid primary key default gen_random_uuid(),
+    name text unique not null,
+    steps jsonb not null,
+    created_at timestamptz default now(),
+    updated_at timestamptz default now()
+  );
+  ALTER TABLE mab_macros ENABLE ROW LEVEL SECURITY;
+  CREATE POLICY IF NOT EXISTS macros_select ON mab_macros FOR SELECT USING (true);
+  CREATE POLICY IF NOT EXISTS macros_insert ON mab_macros FOR INSERT WITH CHECK (true);
+  CREATE POLICY IF NOT EXISTS macros_update ON mab_macros FOR UPDATE USING (true);
+  CREATE POLICY IF NOT EXISTS macros_delete ON mab_macros FOR DELETE USING (true);`);
+  macrosTableReady = true;
+}
 async function getDeviceRow() {
   const r = await dbRest("mab_devices?device_id=eq.default&select=*");
   if (!r.ok) return null;
@@ -767,6 +791,67 @@ async function handleFindBest(args) {
   });
   return { count: ranked.length, matches: ranked };
 }
+async function handleMacroSave(args) {
+  await ensureMacrosTable();
+  const name = String(args.name || "").trim();
+  if (!name) throw new HubError(400, "VALIDATION", "macro name \u0906\u0935\u0936\u094D\u092F\u0915 \u0939\u0948");
+  const steps = args.steps;
+  if (!Array.isArray(steps) || steps.length < 1)
+    throw new HubError(400, "VALIDATION", "steps array \u0906\u0935\u0936\u094D\u092F\u0915 \u0939\u0948 (1+ items)");
+  const existing = await dbRest(`mab_macros?select=id&name=eq.${encodeURIComponent(name)}&limit=1`);
+  const existJson = await existing.json().catch(() => []);
+  const row = Array.isArray(existJson) ? existJson[0] : null;
+  const body = JSON.stringify({ name, steps, updated_at: (/* @__PURE__ */ new Date()).toISOString() });
+  if (row?.id) {
+    await dbRest(`mab_macros?id=eq.${encodeURIComponent(String(row.id))}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", "Prefer": "return=representation" },
+      body
+    });
+  } else {
+    await dbRest("mab_macros", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Prefer": "return=representation" },
+      body
+    });
+  }
+  return { saved: true, name, steps: steps.length };
+}
+async function handleMacroList() {
+  await ensureMacrosTable();
+  const r = await dbRest(`mab_macros?select=name,steps,updated_at&order=updated_at.desc`);
+  const rows = await r.json().catch(() => []);
+  return { macros: Array.isArray(rows) ? rows : [] };
+}
+async function handleMacroDelete(args) {
+  await ensureMacrosTable();
+  const name = String(args.name || "").trim();
+  if (!name) throw new HubError(400, "VALIDATION", "macro name \u0906\u0935\u0936\u094D\u092F\u0915 \u0939\u0948");
+  const r = await dbRest(`mab_macros?name=eq.${encodeURIComponent(name)}`, { method: "DELETE" });
+  return { deleted: true, name };
+}
+async function handleMacroPlay(args) {
+  await ensureMacrosTable();
+  const name = String(args.name || "").trim();
+  if (!name) throw new HubError(400, "VALIDATION", "macro name \u0906\u0935\u0936\u094D\u092F\u0915 \u0939\u0948");
+  const r = await dbRest(`mab_macros?select=steps&name=eq.${encodeURIComponent(name)}&limit=1`);
+  const rows = await r.json().catch(() => []);
+  const row = Array.isArray(rows) ? rows[0] : null;
+  if (!row) throw new HubError(404, "NOT_FOUND", `macro "${name}" \u0928\u0939\u0940\u0902 \u092E\u093F\u0932\u093E`);
+  const steps = row.steps || [];
+  const results = [];
+  for (const st of steps) {
+    try {
+      const data = await executeOp(st.op, st.args || {});
+      results.push({ op: st.op, ok: true, data });
+    } catch (e) {
+      const he = e instanceof HubError ? e : new HubError(500, "ERROR", String(e?.message || e));
+      results.push({ op: st.op, ok: false, error: { code: he.code, message: he.message } });
+      if (args.continueOnError !== true) break;
+    }
+  }
+  return { macro: name, executed: results.length, results };
+}
 async function handleMultiAction(args) {
   const steps = args.steps;
   if (!Array.isArray(steps) || steps.length < 1 || steps.length > 10) {
@@ -998,6 +1083,11 @@ const MCP_TOOLS = [
   { name: "mab_auto_act", description: "Fastest act+verify \u2014 device-side ONE call \u092E\u0947\u0902 element find kar tap/long-press/double-tap \u0915\u0930\u094B, settle \u0915\u0930\u094B, aur screen state read back \u0915\u0930\u094B (lowest latency)\u0964", inputSchema: { type: "object", required: ["text"], properties: { action: { type: "string", enum: ["tap", "long-press", "double-tap"] }, text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" }, durationMs: { type: "number" }, settleMs: { type: "number" } } } },
   { name: "mab_observe", description: "Complete see \u2014 device-side ONE call \u092E\u0947\u0902 screenshot + nested ui-tree + summary (agent ka full world-state, lowest round-trips)\u0964", inputSchema: { type: "object", properties: { maxWidth: { type: "number" }, quality: { type: "number" }, maxNodes: { type: "number" }, maxDepth: { type: "number" } } } },
   { name: "mab_element_screenshot", description: "Specific element ki region crop karke screenshot return \u0915\u0930\u094B \u2014 focused agent vision on one UI area (element bounds se crop)\u0964", inputSchema: { type: "object", required: ["text"], properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" }, maxWidth: { type: "number" }, quality: { type: "number" } } } },
+  { name: "mab_smart_input", description: "Smart input \u2014 element find kar text type/paste \u0915\u0930\u094B, settle \u0915\u0930\u094B, read-back se verify \u0915\u0930\u094B (agent know karega ki write hua)\u0964", inputSchema: { type: "object", required: ["text"], properties: { text: { type: "string" }, mode: { type: "string", enum: ["replace", "append"] }, targetText: { type: "string" }, targetDesc: { type: "string" }, targetId: { type: "string" }, targetClass: { type: "string" }, exact: { type: "boolean" }, settleMs: { type: "number" } } } },
+  { name: "mab_macro_save", description: "Action sequence ko named macro save \u0915\u0930\u094B (reusable procedure, AI-native memory)\u0964", inputSchema: { type: "object", required: ["name", "steps"], properties: { name: { type: "string" }, steps: { type: "array" } } } },
+  { name: "mab_macro_list", description: "Saved macros ki list return \u0915\u0930\u094B\u0964", inputSchema: { type: "object", properties: {} } },
+  { name: "mab_macro_play", description: "Ek saved macro ko replay \u0915\u0930\u094B (full sequence execute karo)\u0964", inputSchema: { type: "object", required: ["name"], properties: { name: { type: "string" }, continueOnError: { type: "boolean" } } } },
+  { name: "mab_macro_delete", description: "Ek saved macro delete \u0915\u0930\u094B\u0964", inputSchema: { type: "object", required: ["name"], properties: { name: { type: "string" } } } },
   { name: "mab_multi_op", description: "Device-side batch \u2014 nhi\u1EC1u op device \u092A\u0930 \u090F\u0915 \u0939\u0940 \u0915\u0949\u0932 \u092E\u0947\u0902 \u091A\u0932\u093E\u090F\u0901 (hub round-trips \u0915\u0947 \u092C\u091C\u093E\u092F fastest path, tap+screen+tap \u090F\u0915 \u0938\u093E\u0925)\u0964", inputSchema: { type: "object", required: ["steps"], properties: { steps: { type: "array" } } } },
   { name: "mab_screenshot_latest", description: "\u0915\u094D\u0932\u093E\u0909\u0921 \u0915\u0948\u0936 \u0938\u0947 \u0928\u0935\u0940\u0928\u0924\u092E \u0938\u094D\u0915\u094D\u0930\u0940\u0928\u0936\u0949\u091F \u0924\u0941\u0930\u0902\u0924 \u0932\u0947\u0902 (live screen viewing \u2014 fastest path, \u0915\u094B\u0908 \u092B\u094B\u0928 round-trip \u0928\u0939\u0940\u0902)\u0964", inputSchema: { type: "object", properties: {} } },
   { name: "mab_screen_push", description: "\u092B\u094B\u0928 \u0938\u0947 \u090F\u0915 \u0938\u094D\u0915\u094D\u0930\u0940\u0928\u0936\u0949\u091F \u0915\u094D\u0932\u093E\u0909\u0921 \u0915\u0948\u0936 \u092E\u0947\u0902 \u0921\u093E\u0932\u0947\u0902 (device-side push, live viewer \u0915\u0947 \u0932\u093F\u090F)\u0964", inputSchema: { type: "object", required: ["base64"], properties: { base64: { type: "string" }, width: { type: "number" }, height: { type: "number" }, via: { type: "string" } } } },
@@ -1081,6 +1171,7 @@ const TOOL_TO_OP = {
   mab_clipboard_write: "clipboard-write",
   mab_copy_element_text: "copy-element-text",
   mab_auto_act: "auto-act",
+  mab_smart_input: "smart-input",
   mab_observe: "observe",
   mab_element_screenshot: "element-screenshot",
   mab_screenshot_latest: "screenshot-latest",
@@ -1157,6 +1248,10 @@ async function callMcpTool(name, args) {
   if (name === "mab_navigate") return { content: [{ type: "text", text: JSON.stringify(await handleNavigate(args)) }] };
   if (name === "mab_status") return { content: [{ type: "text", text: JSON.stringify(await handleStatus()) }] };
   if (name === "mab_find_best") return { content: [{ type: "text", text: JSON.stringify(await handleFindBest(args)) }] };
+  if (name === "mab_macro_save") return { content: [{ type: "text", text: JSON.stringify(await handleMacroSave(args)) }] };
+  if (name === "mab_macro_list") return { content: [{ type: "text", text: JSON.stringify(await handleMacroList()) }] };
+  if (name === "mab_macro_play") return { content: [{ type: "text", text: JSON.stringify(await handleMacroPlay(args)) }] };
+  if (name === "mab_macro_delete") return { content: [{ type: "text", text: JSON.stringify(await handleMacroDelete(args)) }] };
   if (name === "mab_vision") {
     const shot = await executeOp("screenshot", { maxWidth: 720, quality: 55 });
     const [ocrRes, sumRes] = await Promise.all([

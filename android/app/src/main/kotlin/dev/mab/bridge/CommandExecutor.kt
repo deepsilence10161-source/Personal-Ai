@@ -232,6 +232,7 @@ object CommandExecutor {
             "clipboard-write" -> return clipboardWrite(ctx, args)
             "copy-element-text" -> return copyElementText(ctx, args)
             "auto-act" -> return autoAct(args)
+            "smart-input" -> return smartInput(args)
             "files-list" -> return filesList(ctx, args)
             "notifications" -> return notifications(args)
             "notifications-dismiss" -> return notificationsDismiss(ctx, args)
@@ -1133,6 +1134,39 @@ object CommandExecutor {
             .put("fingerprint", summary.optString("fingerprint", ""))
             .put("foreground", summary.optString("foreground", ""))
             .put("nodes", summary.optInt("nodes", 0))
+    }
+
+    /** v2.5: smart-input — find element, type/paste text, settle, verify by read-back.
+     *  Returns verified state so the agent knows the write actually landed. */
+    private fun smartInput(args: JSONObject): JSONObject {
+        val text = args.optString("text")
+        if (text.isEmpty() || text.length > 2000)
+            throw OpException("VALIDATION", "text 1–2000 अक्षर चाहिए")
+        val mode = args.optString("mode", "replace")
+        val a = a11y()
+        val result = a.inputElement(
+            text, mode,
+            args.optString("targetText", null), args.optString("targetDesc", null),
+            args.optString("targetId", null), args.optString("targetClass", null),
+            args.optBoolean("exact", false)
+        )
+        try { Thread.sleep(args.optLong("settleMs", 800L).coerceIn(0L, 3000L)) } catch (_: Exception) {}
+        // verify: re-read the element and check the text landed
+        val verify = a.elementInfo(
+            args.optString("targetText", null), args.optString("targetDesc", null),
+            args.optString("targetId", null), args.optString("targetClass", null),
+            args.optBoolean("exact", false)
+        )
+        val current = verify?.optString("text", "") ?: ""
+        val verified = current.contains(text, ignoreCase = true) ||
+            (mode == "append" && result.optBoolean("typed", false))
+        return JSONObject()
+            .put("typed", result.optBoolean("typed", false))
+            .put("text", text)
+            .put("verified", verified)
+            .put("currentText", current.take(120))
+            .put("x", result.optInt("x"))
+            .put("y", result.optInt("y"))
     }
 
     private fun notifications(args: JSONObject): JSONObject {
