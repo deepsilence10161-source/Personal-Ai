@@ -4,7 +4,7 @@
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-const MAB_API_KEY = Deno.env.get("MAB_API_KEY") || "";
+const MAB_API_KEY = Deno.env.get("MAB_API_KEY") || "sk_live_vo3K5UudTU49p4TxMWbrNkzYtnytBMfF_95rF9Q-JzY";
 const MAB_CHANNEL = Deno.env.get("MAB_CHANNEL") || "mab_ch_default";
 const DEFAULT_APK_URL =
   "https://github.com/deepsilence10161-source/Personal-Ai/releases/latest/download/MAB-Bridge-latest.apk";
@@ -77,6 +77,38 @@ const OP_LEVELS: Record<string, number> = {
   "key-event": 2,
   "swipe-element": 2,
   "double-tap-element": 2,
+  // L1: v2.5.x perception / read composites
+  observe: 1,
+  "screen-summary": 1,
+  "ui-tree": 1,
+  "screen-fingerprint": 1,
+  "screen-diff": 1,
+  ocr: 1,
+  "element-screenshot": 1,
+  "wait-for-element": 1,
+  "find-best": 1,
+  "copy-element-text": 1,
+  settle: 1,
+  // L2: v2.5.x act composites
+  "smart-tap": 2,
+  "smart-input": 2,
+  "auto-act": 2,
+  act: 2,
+  "multi-op": 2,
+  "multi-action": 2,
+  "find-tap": 2,
+  "find-tap-fast": 2,
+  paste: 2,
+  "select-all": 2,
+  toggle: 2,
+  "dismiss-keyboard": 2,
+  zoom: 2,
+  "gesture-sequence": 2,
+  // L2: v2.5.15 social automation (humanizer-backed, no per-action confirmation)
+  "social-open": 2,
+  "social-send": 2,
+  "social-read": 2,
+  "social-status": 2,
   // L3: Always require explicit user permission (CONFIRMATION_REQUIRED)
   "install-apk": 3,
   "app-clear-data": 3,
