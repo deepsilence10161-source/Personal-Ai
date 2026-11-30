@@ -7,7 +7,7 @@ const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const MAB_API_KEY = Deno.env.get("MAB_API_KEY") || "";
 const MAB_CHANNEL = Deno.env.get("MAB_CHANNEL") || "mab_ch_default";
 const DEFAULT_APK_URL =
-  "https://github.com/deepsilence10161-source/Personal-Ai/releases/download/v2.5.12/mab-bridge-debug.apk";
+  "https://github.com/deepsilence10161-source/Personal-Ai/releases/download/v2.5.13/mab-bridge-debug.apk";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
