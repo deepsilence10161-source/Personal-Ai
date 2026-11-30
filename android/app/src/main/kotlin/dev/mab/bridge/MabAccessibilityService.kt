@@ -649,6 +649,97 @@ class MabAccessibilityService : AccessibilityService() {
         if (kids.length() > 0) o.put("children", kids)
     }
 
+    /** v2.5.20: TREE-FIRST perception (screenshot-free default). The agent's primary
+     *  "see" — compact, role-enriched, stable-ref tree + ranked top actions. No screenshot,
+     *  no OCR. Sets needScreenshot=true only when the tree is detected insufficient
+     *  (canvas/game/opaque screens expose ~no useful nodes) → agent falls back to screenshot. */
+    fun perceive(maxNodes: Int, withRoles: Boolean): JSONObject {
+        val max = maxNodes.coerceIn(30, 400)
+        val snap = snapshot(max)
+        val nodesArr = snap.optJSONArray("nodes") ?: JSONArray()
+        val arr = JSONArray()
+        // track interactive elements for topActions ranking (with their source index for stable refs)
+        val interactive = mutableListOf<Pair<Int, JSONObject>>()
+        var i = 0
+        while (i < nodesArr.length()) {
+            val n = nodesArr.optJSONObject(i) ?: run { i++; continue }
+            i++
+            if (n.optBoolean("clickable", false) || n.optBoolean("editable", false)
+                || n.optBoolean("scrollable", false)) {
+                interactive.add(Pair(i - 1, n))
+            }
+            // compact node: stable ref + role + label + bounds
+            val o = JSONObject()
+            val label = (n.optString("text", "") + " " + n.optString("desc", "")).trim().take(60)
+            o.put("ref", "n$i")
+            if (withRoles) o.put("role", roleOf(n.optString("class", "")))
+            if (label.isNotEmpty()) o.put("label", label)
+            if (n.optString("text", "").isNotEmpty()) o.put("text", n.optString("text", "").take(80))
+            o.put("bounds", n.optString("bounds", ""))
+            if (n.optBoolean("clickable", false)) o.put("clickable", true)
+            if (n.optBoolean("editable", false)) o.put("editable", true)
+            if (n.optBoolean("scrollable", false)) o.put("scrollable", true)
+            if (n.optBoolean("focused", false)) o.put("focused", true)
+            arr.put(o)
+        }
+        // rank interactive: editable/clickable first, then by vertical position
+        interactive.sortWith(compareBy({ if (it.second.optBoolean("editable", false)) 0 else 1 },
+            { it.second.boundsCenterY() }))
+        val topActions = JSONArray()
+        for (pair in interactive.take(20)) {
+            val idx = pair.first
+            val a = pair.second
+            val o = JSONObject()
+            o.put("ref", "n" + idx)
+            o.put("label", (a.optString("text", "") + " " + a.optString("desc", "")).trim().take(60))
+            o.put("bounds", a.optString("bounds", ""))
+            o.put("clickable", a.optBoolean("clickable", false))
+            o.put("editable", a.optBoolean("editable", false))
+            o.put("scrollable", a.optBoolean("scrollable", false))
+            topActions.put(o)
+        }
+        // auto-router: detect insufficient tree (canvas/game/opaque screens)
+        // heuristic: very few useful nodes, OR nearly all nodes are generic/opaque with no label
+        val usefulNodes = arr.length()
+        val labeledNodes = (0 until arr.length()).count { arr.optJSONObject(it)?.optString("label", "").isNotEmpty() }
+        val needScreenshot = usefulNodes < 8 || (usefulNodes > 0 && labeledNodes / usefulNodes.toFloat() < 0.15)
+        return JSONObject()
+            .put("width", snap.optInt("width", 0))
+            .put("height", snap.optInt("height", 0))
+            .put("foreground", snap.optString("foreground", ""))
+            .put("nodes", arr)
+            .put("nodeCount", usefulNodes)
+            .put("topActions", topActions)
+            .put("actionCount", topActions.length())
+            .put("needScreenshot", needScreenshot)
+            .put("truncated", snap.optBoolean("truncated", false))
+            .put("mode", "tree-first")
+    }
+
+    /** v2.5.20: map a class name to a semantic role for richer agent perception. */
+    private fun roleOf(cls: String): String = when {
+        cls.contains("Button", true) -> "button"
+        cls.contains("EditText", true) -> "textfield"
+        cls.contains("CheckBox", true) -> "checkbox"
+        cls.contains("RadioButton", true) || cls.contains("Radio", true) -> "radio"
+        cls.contains("Switch", true) -> "switch"
+        cls.contains("Spinner", true) || cls.contains("ListView", true) || cls.contains("RecyclerView", true) -> "list"
+        cls.contains("ImageView", true) || cls.contains("Image", true) -> "image"
+        cls.contains("TextView", true) -> "text"
+        cls.contains("WebView", true) -> "webview"
+        cls.contains("ProgressBar", true) -> "progress"
+        cls.contains("Tab", true) -> "tab"
+        cls.isBlank() -> "generic"
+        else -> "view"
+    }
+
+    private fun JSONObject.boundsCenterY(): Int {
+        val b = optString("bounds", "")
+        val nums = b.matchAll(Regex("\\d+")).map { it.value.toInt() }.toList()
+        if (nums.size < 4) return Int.MAX_VALUE
+        return (nums[1] + nums[3]) / 2
+    }
+
     /** Invalidate the tree cache — call after any action or on UI change events. */
     fun invalidateTree() {
         synchronized(treeLock) {

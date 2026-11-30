@@ -434,6 +434,8 @@ object CommandExecutor {
         val a = a11y()
         return when (op) {
             "screen" -> a.snapshot(args.optInt("maxNodes", 140))
+            "perceive" -> a.perceive(args.optInt("maxNodes", 200), args.optBoolean("roles", true))
+                .put("foreground", a.getLastPackage())
             "scroll" -> scroll(a, args.optString("direction", "down")).apply {
                 put("foreground", a.getLastPackage())
             }
@@ -1252,12 +1254,18 @@ object CommandExecutor {
             else -> a.gestureTap(x, y) // tap (default)
         }
 
-        // settle + verify locally (screenshot + summary in the same call)
+        // settle + verify locally — v2.5.20 TREE-STATE verify by default (screenshot-free,
+        // ~4x faster). Screenshot only when verifyScreenshot=true (visual confirmation needed).
         try { Thread.sleep(args.optLong("settleMs", 500L).coerceIn(0L, 4000L)) } catch (_: Exception) {}
         val summary = screenSummary(args.optInt("maxNodes", 120))
-        var shotBase64: String? = null
-        var shotW = 0; var shotH = 0
-        if (args.optBoolean("verify", true)) {
+        val verifyObj = JSONObject().put("summary", summary)
+        // top actions for agent to act on next (tree-based, no screenshot)
+        val perc = a.perceive(args.optInt("vmaxNodes", 120), false)
+        verifyObj.put("topActions", perc.optJSONArray("topActions"))
+        verifyObj.put("needScreenshot", perc.optBoolean("needScreenshot", false))
+        if (args.optBoolean("verifyScreenshot", false)) {
+            var shotBase64: String? = null
+            var shotW = 0; var shotH = 0
             ScreenCapture.latestJson()?.let { j ->
                 shotBase64 = j.optString("base64", ""); shotW = j.optInt("width"); shotH = j.optInt("height")
             } ?: run {
@@ -1265,13 +1273,11 @@ object CommandExecutor {
                     shotBase64 = j.optString("base64", ""); shotW = j.optInt("width"); shotH = j.optInt("height")
                 }
             }
-        }
-        val verifyObj = JSONObject().put("summary", summary)
-        if (shotBase64 == null) {
-            verifyObj.put("screenshot", JSONObject().put("null", true))
-        } else {
-            verifyObj.put("screenshot", JSONObject()
+            if (shotBase64 == null) verifyObj.put("screenshot", JSONObject().put("null", true))
+            else verifyObj.put("screenshot", JSONObject()
                 .put("width", shotW).put("height", shotH).put("base64", shotBase64))
+        } else {
+            verifyObj.put("screenshot", JSONObject().put("skipped", true).put("reason", "tree-state verify (screenshot-free)"))
         }
         return JSONObject()
             .put("ok", actOk)

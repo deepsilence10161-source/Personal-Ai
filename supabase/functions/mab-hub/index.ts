@@ -88,6 +88,7 @@ const OP_LEVELS: Record<string, number> = {
   "double-tap-element": 2,
   // L1: v2.5.x perception / read composites
   observe: 1,
+  perceive: 1,
   "screen-summary": 1,
   "ui-tree": 1,
   "screen-fingerprint": 1,
@@ -1326,13 +1327,14 @@ const MCP_TOOLS = [
   { name: "mab_clipboard_write", description: "क्लिपबोर्ड में टेक्स्ट लिखें।", inputSchema: { type: "object", required: ["text"], properties: { text: { type: "string" } } } },
   { name: "mab_copy_element_text", description: "A11y tree से element tìm kar uske text को clipboard में copy करें (agent data extraction)।", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" } } } },
   { name: "mab_multi_action", description: "एक ही कॉल में 1–10 क्रमबद्ध क्रियाएँ चलाएँ।", inputSchema: { type: "object", required: ["steps"], properties: { steps: { type: "array" }, continueOnError: { type: "boolean" } } } },
-  { name: "mab_act", description: "Universal element-action primitive — tap/input/long-press/double-tap/swipe/toggle/copy/scroll-to/paste (element ya coords पर), settle, verification snapshot (summary + screenshot) एक्क ही round-trip में।", inputSchema: { type: "object", properties: { action: { type: "string", enum: ["tap", "input", "long-press", "double-tap", "swipe", "toggle", "copy", "scroll-to", "scroll", "paste"] }, text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, x: { type: "number" }, y: { type: "number" }, x1: { type: "number" }, y1: { type: "number" }, x2: { type: "number" }, y2: { type: "number" }, actionText: { type: "string" }, mode: { type: "string" }, to: { type: "string" }, direction: { type: "string" }, maxScrolls: { type: "number" }, durationMs: { type: "number" }, settleMs: { type: "number" }, verify: { type: "boolean" } } } },
+  { name: "mab_act", description: "Universal element-action primitive — tap/input/long-press/double-tap/swipe/toggle/copy/scroll-to/paste (element ya coords पर), settle, verification snapshot (tree-state summary + topActions, screenshot-free fast path) एक्क ही round-trip में। verifyScreenshot=true tab hi den jab visual confirmation chahiye।", inputSchema: { type: "object", properties: { action: { type: "string", enum: ["tap", "input", "long-press", "double-tap", "swipe", "toggle", "copy", "scroll-to", "scroll", "paste"] }, text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, x: { type: "number" }, y: { type: "number" }, x1: { type: "number" }, y1: { type: "number" }, x2: { type: "number" }, y2: { type: "number" }, actionText: { type: "string" }, mode: { type: "string" }, to: { type: "string" }, direction: { type: "string" }, maxScrolls: { type: "number" }, durationMs: { type: "number" }, settleMs: { type: "number" }, verify: { type: "boolean" }, verifyScreenshot: { type: "boolean" } } } },
   { name: "mab_wait_for", description: "condition true hone तक poll करो — text/element appear, screen change, ya text clear। Agent का 'ready ho jao' primitive।", inputSchema: { type: "object", required: ["condition"], properties: { condition: { type: "string", enum: ["text", "element", "change", "clear"] }, text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, timeoutMs: { type: "number" }, pollMs: { type: "number" } } } },
   { name: "mab_navigate", description: "App ko friendly name ya package se open करो, settle करो, aur loaded state (summary) verify करो।", inputSchema: { type: "object", required: ["app"], properties: { app: { type: "string" } } } },
   { name: "mab_status", description: "Self-diagnostic — device health, battery, a11y, foreground, version एक ही call में (agent apni readiness check kare)।", inputSchema: { type: "object", properties: {} } },
   { name: "mab_find_best", description: "Matching elements Ko ranked return करो (clickable-first) — index + ref + bounds se agent correct target confidently choose kare।", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, exact: { type: "boolean" }, maxResults: { type: "number" } } } },
   { name: "mab_auto_act", description: "Fastest act+verify — device-side ONE call में element find kar tap/long-press/double-tap करो, settle करो, aur screen state read back करो (lowest latency)।", inputSchema: { type: "object", required: ["text"], properties: { action: { type: "string", enum: ["tap", "long-press", "double-tap"] }, text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" }, durationMs: { type: "number" }, settleMs: { type: "number" } } } },
   { name: "mab_observe", description: "Complete see — device-side ONE call में screenshot + nested ui-tree + summary (agent ka full world-state, lowest round-trips)।", inputSchema: { type: "object", properties: { maxWidth: { type: "number" }, quality: { type: "number" }, maxNodes: { type: "number" }, maxDepth: { type: "number" } } } },
+  { name: "mab_perceive", description: "TREE-FIRST perceive (screenshot-free) — role-enriched stable-ref tree + ranked topActions, no screenshot/OCR. Fastest + most accurate for standard apps. needScreenshot=true aae to mab_screenshot se fallback karein (canvas/games)।", inputSchema: { type: "object", properties: { maxNodes: { type: "number" }, roles: { type: "boolean" } } } },
   { name: "mab_element_screenshot", description: "Specific element ki region crop karke screenshot return करो — focused agent vision on one UI area (element bounds se crop)।", inputSchema: { type: "object", required: ["text"], properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" }, maxWidth: { type: "number" }, quality: { type: "number" } } } },
   { name: "mab_smart_input", description: "Smart input — element find kar text type/paste करो, settle करो, read-back se verify करो (agent know karega ki write hua)।", inputSchema: { type: "object", required: ["text"], properties: { text: { type: "string" }, mode: { type: "string", enum: ["replace", "append"] }, targetText: { type: "string" }, targetDesc: { type: "string" }, targetId: { type: "string" }, targetClass: { type: "string" }, exact: { type: "boolean" }, settleMs: { type: "number" } } } },
   { name: "mab_macro_save", description: "Action sequence ko named macro save करो (reusable procedure, AI-native memory)।", inputSchema: { type: "object", required: ["name", "steps"], properties: { name: { type: "string" }, steps: { type: "array" } } } },
@@ -1608,6 +1610,19 @@ async function callMcpTool(name: string, args: Record<string, unknown>) {
     }
     // cache stale/empty — dispatch to device (1 RTT)
     const out = await executeOp("observe", args);
+    return { content: [{ type: "text", text: JSON.stringify(out) }] };
+  }
+
+  if (name === "mab_perceive") {
+    // v2.5.20: tree-first perception — screenshot-free by default. Falls back to screenshot
+    // only when the device reports needScreenshot=true (canvas/game/opaque screens).
+    const out = await executeOp("perceive", args);
+    const needShot = out?.needScreenshot === true;
+    if (needShot) {
+      const shot = await executeOp("screenshot", { maxWidth: 480, quality: 50 }).catch(() => null);
+      out.screenshotFallback = shot ? { width: shot.width, height: shot.height, via: shot.via } : null;
+      out.hint = "tree insufficient (canvas/game/opaque) — screenshot fallback captured";
+    }
     return { content: [{ type: "text", text: JSON.stringify(out) }] };
   }
 
