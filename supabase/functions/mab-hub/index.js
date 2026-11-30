@@ -192,8 +192,18 @@ async function storageOp(path, init = {}) {
   };
   return await fetch(`${SUPABASE_URL}/storage/v1/object/${path}`, { ...init, headers });
 }
-const MACRO_BUCKET = "public";
-const MACRO_PREFIX = "macros/";
+const MACRO_BUCKET = "macros";
+const MACRO_PREFIX = "";
+let macroBucketReady = false;
+async function ensureMacroBucket() {
+  if (macroBucketReady) return;
+  const r = await fetch(`${SUPABASE_URL}/storage/v1/bucket`, {
+    method: "POST",
+    headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ id: MACRO_BUCKET, name: MACRO_BUCKET })
+  });
+  if (r.ok || r.status === 409) macroBucketReady = true;
+}
 async function getDeviceRow() {
   const r = await dbRest("mab_devices?device_id=eq.default&select=*");
   if (!r.ok) return null;
@@ -778,6 +788,7 @@ async function handleFindBest(args) {
   return { count: ranked.length, matches: ranked };
 }
 async function handleMacroSave(args) {
+  await ensureMacroBucket();
   const name = String(args.name || "").trim();
   if (!name) throw new HubError(400, "VALIDATION", "macro name \u0906\u0935\u0936\u094D\u092F\u0915 \u0939\u0948");
   const steps = args.steps;
@@ -793,6 +804,7 @@ async function handleMacroSave(args) {
   return { saved: true, name, steps: steps.length };
 }
 async function handleMacroList() {
+  await ensureMacroBucket();
   const r = await storageOp(`${MACRO_BUCKET}?prefix=${MACRO_PREFIX}&limit=100`);
   const rows = await r.json().catch(() => []);
   const items = Array.isArray(rows) ? rows : [];
@@ -803,6 +815,7 @@ async function handleMacroList() {
   return { macros };
 }
 async function handleMacroDelete(args) {
+  await ensureMacroBucket();
   const name = String(args.name || "").trim();
   if (!name) throw new HubError(400, "VALIDATION", "macro name \u0906\u0935\u0936\u094D\u092F\u0915 \u0939\u0948");
   const r = await storageOp(`${MACRO_BUCKET}/${MACRO_PREFIX}${encodeURIComponent(name)}.json`, { method: "DELETE" });
@@ -810,6 +823,7 @@ async function handleMacroDelete(args) {
   return { deleted: true, name };
 }
 async function handleMacroPlay(args) {
+  await ensureMacroBucket();
   const name = String(args.name || "").trim();
   if (!name) throw new HubError(400, "VALIDATION", "macro name \u0906\u0935\u0936\u094D\u092F\u0915 \u0939\u0948");
   const r = await storageOp(`${MACRO_BUCKET}/${MACRO_PREFIX}${encodeURIComponent(name)}.json`);

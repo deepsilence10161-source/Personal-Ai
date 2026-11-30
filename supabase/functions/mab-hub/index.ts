@@ -217,8 +217,21 @@ async function storageOp(path: string, init: RequestInit = {}): Promise<Response
   };
   return await fetch(`${SUPABASE_URL}/storage/v1/object/${path}`, { ...init, headers });
 }
-const MACRO_BUCKET = "public";
-const MACRO_PREFIX = "macros/";
+const MACRO_BUCKET = "macros";
+const MACRO_PREFIX = "";
+
+/** Self-bootstrap the macros storage bucket on first use (idempotent). */
+let macroBucketReady = false;
+async function ensureMacroBucket(): Promise<void> {
+  if (macroBucketReady) return;
+  const r = await fetch(`${SUPABASE_URL}/storage/v1/bucket`, {
+    method: "POST",
+    headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ id: MACRO_BUCKET, name: MACRO_BUCKET }),
+  });
+  // 200/201 = created; 409 = already exists — both fine. Other = ignore (will surface on op).
+  if (r.ok || r.status === 409) macroBucketReady = true;
+}
 
 async function getDeviceRow() {
   const r = await dbRest("mab_devices?device_id=eq.default&select=*");
@@ -888,6 +901,7 @@ async function handleFindBest(args: Record<string, unknown>) {
 /** v2.5: named reusable macros — save a sequence of ops, list, play, delete.
  *  Persisted as JSON objects in Supabase Storage (no DDL needed). AI-native "remembered procedures". */
 async function handleMacroSave(args: Record<string, unknown>) {
+  await ensureMacroBucket();
   const name = String(args.name || "").trim();
   if (!name) throw new HubError(400, "VALIDATION", "macro name आवश्यक है");
   const steps = args.steps as Array<{ op: string; args?: Record<string, unknown> }>;
@@ -904,6 +918,7 @@ async function handleMacroSave(args: Record<string, unknown>) {
 }
 
 async function handleMacroList() {
+  await ensureMacroBucket();
   const r = await storageOp(`${MACRO_BUCKET}?prefix=${MACRO_PREFIX}&limit=100`);
   const rows = await r.json().catch(() => []);
   const items = Array.isArray(rows) ? rows : [];
@@ -915,6 +930,7 @@ async function handleMacroList() {
 }
 
 async function handleMacroDelete(args: Record<string, unknown>) {
+  await ensureMacroBucket();
   const name = String(args.name || "").trim();
   if (!name) throw new HubError(400, "VALIDATION", "macro name आवश्यक है");
   const r = await storageOp(`${MACRO_BUCKET}/${MACRO_PREFIX}${encodeURIComponent(name)}.json`, { method: "DELETE" });
@@ -923,6 +939,7 @@ async function handleMacroDelete(args: Record<string, unknown>) {
 }
 
 async function handleMacroPlay(args: Record<string, unknown>) {
+  await ensureMacroBucket();
   const name = String(args.name || "").trim();
   if (!name) throw new HubError(400, "VALIDATION", "macro name आवश्यक है");
   const r = await storageOp(`${MACRO_BUCKET}/${MACRO_PREFIX}${encodeURIComponent(name)}.json`);
