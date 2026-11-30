@@ -10,6 +10,7 @@ import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.util.Base64
 import android.util.DisplayMetrics
 import org.json.JSONObject
@@ -35,6 +36,11 @@ object ScreenCapture {
     @Volatile private var latestJson: JSONObject? = null
     @Volatile private var latestTs = 0L
     @Volatile private var captureThread: Thread? = null
+
+    // v2.5.17: keep-screen-on while capture is active — a partial WakeLock
+    // (SCREEN_BRIGHT) so the screen never dims/locks mid-capture (smoother frames,
+    // no re-acquire after the user looks away). Released in stop().
+    @Volatile private var wakeLock: PowerManager.WakeLock? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -72,6 +78,15 @@ object ScreenCapture {
                 return false
             }
             active = true
+            // v2.5.17: hold a keep-screen-on WakeLock for the capture session
+            try {
+                val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                pm?.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK, "mab:capture")?.let {
+                    it.setReferenceCounted(false)
+                    it.acquire(12 * 60 * 60 * 1000L) // 12h cap; released on stop()
+                    wakeLock = it
+                }
+            } catch (_: Exception) {}
             startLoop()
             true
         } catch (e: Exception) {
@@ -259,6 +274,9 @@ object ScreenCapture {
     fun stop() {
         synchronized(this) {
             active = false
+            // v2.5.17: release the keep-screen-on WakeLock
+            try { wakeLock?.let { if (it.isHeld) it.release() } } catch (_: Exception) {}
+            wakeLock = null
             try { captureThread?.interrupt() } catch (_: Exception) {}
             captureThread = null
             try { display?.release() } catch (_: Exception) {}

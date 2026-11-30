@@ -385,6 +385,47 @@ class MabAccessibilityService : AccessibilityService() {
         return ok
     }
 
+    /** v2.5.17: press ENTER — append a newline to the focused editable via ACTION_SET_TEXT
+     *  (rootless a11y equivalent of the Enter key; for chat apps that send on Enter, the
+     *  agent taps the send button instead). */
+    fun pressEnter(): JSONObject {
+        val root = appRoot() ?: return JSONObject().put("ok", false).put("error", "root नहीं")
+        val node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?: findEditable(root, 0)
+            ?: return JSONObject().put("ok", false).put("error", "focused editable नहीं")
+        val existing = node.text?.toString() ?: ""
+        val args = Bundle().apply {
+            putCharSequence(
+                AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                existing + "\n"
+            )
+        }
+        val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        if (ok) invalidateTree()
+        return JSONObject().put("ok", ok).put("key", "enter")
+    }
+
+    /** v2.5.17: press DEL — remove the last character of the focused editable via
+     *  ACTION_SET_TEXT (rootless a11y equivalent of the Delete/Backspace key). */
+    fun pressDel(): JSONObject {
+        val root = appRoot() ?: return JSONObject().put("ok", false).put("error", "root नहीं")
+        val node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?: findEditable(root, 0)
+            ?: return JSONObject().put("ok", false).put("error", "focused editable नहीं")
+        val existing = node.text?.toString() ?: ""
+        if (existing.isEmpty())
+            return JSONObject().put("ok", true).put("key", "del").put("empty", true)
+        val args = Bundle().apply {
+            putCharSequence(
+                AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                existing.dropLast(1)
+            )
+        }
+        val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        if (ok) invalidateTree()
+        return JSONObject().put("ok", ok).put("key", "del").put("text", existing.dropLast(1))
+    }
+
     /** v2.5: paste text into the focused input (sets clipboard + ACTION_PASTE). */
     fun paste(text: String): JSONObject {
         val root = appRoot() ?: return JSONObject().put("pasted", false).put("error", "root नहीं")

@@ -133,7 +133,9 @@ object CommandExecutor {
                 am?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, 0)
                 JSONObject().put("ok", am != null).put("key", "volume-down")
             }
-            else -> throw OpException("VALIDATION", "key: back|home|recents|notifications|volume-up|volume-down")
+            "enter" -> a.pressEnter()
+            "del", "delete" -> a.pressDel()
+            else -> throw OpException("VALIDATION", "key: back|home|recents|notifications|volume-up|volume-down|enter|del")
         }
     }
 
@@ -232,6 +234,8 @@ object CommandExecutor {
             "clipboard-write" -> return clipboardWrite(ctx, args)
             "copy-element-text" -> return copyElementText(ctx, args)
             "auto-act" -> return autoAct(args)
+            "act" -> return act(ctx, args)
+            "script" -> return script(ctx, args)
             "smart-input" -> return smartInput(args)
             "social-open" -> return socialOpen(ctx, args)
             "social-send" -> return socialSend(ctx, args)
@@ -496,8 +500,8 @@ object CommandExecutor {
             )
             "type" -> {
                 val text = args.optString("text")
-                if (text.isEmpty() || text.length > 500)
-                    throw OpException("VALIDATION", "text 1–500 अक्षर चाहिए")
+                if (text.isEmpty() || text.length > 5000)
+                    throw OpException("VALIDATION", "text 1–5000 अक्षर चाहिए")
                 JSONObject()
                     .put("done", a.typeText(text, args.optString("mode", "replace")))
                     .put("foreground", a.getLastPackage())
@@ -1138,6 +1142,204 @@ object CommandExecutor {
             .put("fingerprint", summary.optString("fingerprint", ""))
             .put("foreground", summary.optString("foreground", ""))
             .put("nodes", summary.optInt("nodes", 0))
+    }
+
+    /** v2.5.17: act — universal act+verify in ONE device call (replaces hub-side
+     *  handleAct which took 3-5 RTTs: tap-element + type + settle + screen-summary + screenshot).
+     *  Do everything locally: find/tap/type/settle/screenshot, return verified state. */
+    private fun act(ctx: Context, args: JSONObject): JSONObject {
+        val a = a11y()
+        val action = args.optString("action", "tap")
+        val text = args.optString("text"); val desc = args.optString("desc"); val id = args.optString("id")
+        val hasSel = !text.isBlank() || !desc.isBlank() || !id.isBlank()
+        val hasCoords = args.has("x") && args.has("y")
+        val actionText = args.optString("actionText", "")
+        val dur = args.optLong("durationMs", 600L)
+        val start = System.currentTimeMillis()
+
+        // resolve target coordinates (element center or explicit coords)
+        var x = args.optInt("x", 0); var y = args.optInt("y", 0)
+        var label = ""
+        if (hasSel) {
+            val info = a.elementInfo(text.ifBlank { null }, desc.ifBlank { null }, id.ifBlank { null }, null, args.optBoolean("exact", false))
+                ?: throw OpException("NOT_FOUND", "act: target element न मिली")
+            x = info.optInt("x"); y = info.optInt("y")
+            label = (info.optString("text", "") + info.optString("desc", "")).take(80)
+        } else if (!hasCoords) {
+            throw OpException("VALIDATION", "act: text/desc/id या x,y में से एक आवश्यक")
+        }
+
+        // execute the action (all local — no hub round-trip)
+        val actOk: Boolean = when (action) {
+            "input", "type" -> {
+                if (actionText.isEmpty()) throw OpException("VALIDATION", "act input: actionText आवश्यक")
+                if (hasSel) a.gestureTap(x, y)
+                a.typeText(actionText, args.optString("mode", "replace"))
+            }
+            "long-press" -> a.gestureLongPress(x, y, dur)
+            "double-tap" -> a.gestureDoubleTap(x, y)
+            "swipe" -> a.gestureSwipe(
+                args.optInt("x1", x), args.optInt("y1", y),
+                args.optInt("x2"), args.optInt("y2"), dur)
+            "toggle" -> a.gestureTap(x, y) // click toggles most switch/checkbox UI
+            "copy" -> {
+                if (hasSel) {
+                    val info = a.elementInfo(text.ifBlank { null }, desc.ifBlank { null }, id.ifBlank { null }, null, args.optBoolean("exact", false))
+                    if (info != null) {
+                        val txt = info.optString("text", "")
+                        if (txt.isNotEmpty()) clipboardWrite(ctx, JSONObject().put("text", txt))
+                    }
+                }
+                true
+            }
+            "scroll-to" -> {
+                a.scrollToElement(args.optString("direction", "down"),
+                    text.ifBlank { null }, desc.ifBlank { null }, id.ifBlank { null }, null,
+                    args.optBoolean("exact", false), args.optInt("maxScrolls", 20))
+                true
+            }
+            "scroll" -> { scroll(a, args.optString("direction", "down")); true }
+            "paste" -> {
+                if (actionText.isEmpty()) throw OpException("VALIDATION", "act paste: actionText आवश्यक")
+                a.typeText(actionText, "append")
+            }
+            else -> a.gestureTap(x, y) // tap (default)
+        }
+
+        // settle + verify locally (screenshot + summary in the same call)
+        try { Thread.sleep(args.optLong("settleMs", 1500L).coerceIn(0L, 4000L)) } catch (_: Exception) {}
+        val summary = screenSummary(args.optInt("maxNodes", 120))
+        var shotBase64: String? = null
+        var shotW = 0; var shotH = 0
+        if (args.optBoolean("verify", true)) {
+            ScreenCapture.latestJson()?.let { j ->
+                shotBase64 = j.optString("base64", ""); shotW = j.optInt("width"); shotH = j.optInt("height")
+            } ?: run {
+                ScreenCapture.grab(480, 50)?.let { j ->
+                    shotBase64 = j.optString("base64", ""); shotW = j.optInt("width"); shotH = j.optInt("height")
+                }
+            }
+        }
+        return JSONObject()
+            .put("ok", actOk)
+            .put("action", action)
+            .put("x", x).put("y", y)
+            .put("label", label)
+            .put("settleMs", System.currentTimeMillis() - start)
+            .put("fingerprint", summary.optString("fingerprint", ""))
+            .put("foreground", summary.optString("foreground", ""))
+            .put("nodes", summary.optInt("nodes", 0))
+            .put("verify", JSONObject()
+                .put("summary", summary)
+                .put("screenshot", shotBase64 != null
+                    ? JSONObject().put("width", shotW).put("height", shotH).put("base64", shotBase64)
+                    : JSONObject().put("null", true)))
+    }
+
+    /** v2.5.17: script — run a multi-step flow device-side in ONE RTT (replaces hub-side
+     *  handleScript which took N RTTs, one per step). Supports op/wait/if/expect/set/repeat
+     *  with ${var} substitution, matching the hub engine's step schema. */
+    private fun script(ctx: Context, args: JSONObject): JSONObject {
+        val steps = args.optJSONArray("steps") ?: throw OpException("VALIDATION", "script: steps आवश्यक")
+        if (steps.length() < 1 || steps.length() > 100)
+            throw OpException("VALIDATION", "script steps 1–100 होनी चाहिए")
+        val vars = JSONObject(args.optJSONObject("vars")?.toString() ?: "{}")
+        val results = JSONArray()
+        val start = System.currentTimeMillis()
+        fun sub(v: Any?): Any? =
+            if (v is String) (Regex("""\$\{([^}]+)\}""").replace(v) { m -> vars.optString(m.groupValues[1], "") }) else v
+
+        fun runSteps(list: JSONArray, depth: Int): Pair<Int, Boolean> {
+            if (depth > 6) throw OpException("VALIDATION", "script: loops 6 levels se zyada nahi")
+            var executed = 0; var failed = false
+            var i = 0
+            while (i < list.length()) {
+                val st = list.optJSONObject(i); i++
+                if (st == null) continue
+                val label = st.optString("label", "step$i")
+                try {
+                    if (st.has("repeat")) {
+                        val count = if (st.optInt("repeat", 0) > 0) st.optInt("repeat") else 1
+                        val block = st.optJSONArray("do") ?: JSONArray()
+                        var r = 0
+                        while (r < count) {
+                            val sub2 = runSteps(block, depth + 1)
+                            executed += sub2.first
+                            if (sub2.second && st.optString("onError", "stop") != "continue") { failed = true; break }
+                            r++
+                        }
+                        results.put(JSONObject().put("step", label).put("type", "repeat").put("ok", !failed).put("iterations", count))
+                        if (failed && st.optString("onError", "stop") != "continue") break
+                        continue
+                    }
+                    if (st.has("set")) {
+                        val name = st.optString("set"); vars.put(name, st.opt("value") ?: "")
+                        results.put(JSONObject().put("step", label).put("type", "set").put("ok", true).put("var", name).put("value", vars.opt(name)))
+                        executed++; continue
+                    }
+                    val expect = st.optJSONObject("expect")
+                    if (expect != null) {
+                        val f = a11y().find(expect.optString("text", null), expect.optString("desc", null), null, 1)
+                        val found = f?.optJSONArray("matches")?.length() > 0
+                        results.put(JSONObject().put("step", label).put("type", "expect").put("ok", found == true).put("expected", expect))
+                        executed++
+                        if (!found && st.optString("onMissing", "continue") == "stop") { failed = true; break }
+                        continue
+                    }
+                    val wait = st.optJSONObject("wait")
+                    if (wait != null) {
+                        val found = a11y().waitForText(
+                            wait.optString("text", null), wait.optString("desc", null),
+                            wait.optLong("timeoutMs", 8000L), wait.optLong("pollMs", 500L))
+                        results.put(JSONObject().put("step", label).put("type", "wait").put("ok", found.optBoolean("found", false)))
+                        executed++
+                        if (!found.optBoolean("found", false) && st.optString("onMissing", "continue") == "stop") { failed = true; break }
+                        continue
+                    }
+                    val cond = st.optJSONObject("if")
+                    if (cond != null) {
+                        val f = a11y().find(cond.optString("text", null), cond.optString("desc", null), null, 1)
+                        if ((f?.optJSONArray("matches")?.length() ?: 0) == 0) {
+                            results.put(JSONObject().put("step", label).put("type", "condition").put("ok", false).put("skipped", true))
+                            executed++; continue
+                        }
+                    }
+                    val subOp = st.optString("op", "")
+                    val rawArgs = st.optJSONObject("args") ?: JSONObject()
+                    val resArgs = JSONObject()
+                    var k = rawArgs.keys()
+                    while (k.hasNext()) {
+                        val key = k.next(); resArgs.put(key, sub(rawArgs.opt(key)))
+                    }
+                    val data = try {
+                        JSONObject().put("ok", true).put("data", exec(ctx, subOp, resArgs))
+                    } catch (e: OpException) {
+                        JSONObject().put("ok", false).put("code", e.code).put("error", e.message ?: "")
+                    } catch (e: Exception) {
+                        JSONObject().put("ok", false).put("code", "APP_ERROR").put("error", e.message ?: "")
+                    }
+                    results.put(JSONObject().put("step", label).put("op", subOp).put("ok", data.optBoolean("ok", false)).put("data", data))
+                    executed++
+                    if (!data.optBoolean("ok", false) && st.optString("onError", "stop") != "continue") { failed = true; break }
+                } catch (e: OpException) {
+                    results.put(JSONObject().put("step", label).put("ok", false).put("code", e.code).put("error", e.message ?: ""))
+                    executed++
+                    if (st.optString("onError", "stop") != "continue") { failed = true; break }
+                } catch (e: Exception) {
+                    results.put(JSONObject().put("step", label).put("ok", false).put("code", "APP_ERROR").put("error", e.message ?: ""))
+                    executed++
+                    if (st.optString("onError", "stop") != "continue") { failed = true; break }
+                }
+            }
+            return Pair(executed, failed)
+        }
+
+        val r = runSteps(steps, 0)
+        return JSONObject()
+            .put("executed", r.first)
+            .put("results", results)
+            .put("vars", vars)
+            .put("elapsedMs", System.currentTimeMillis() - start)
     }
 
     /** v2.5: smart-input — find element, type/paste text, settle, verify by read-back.

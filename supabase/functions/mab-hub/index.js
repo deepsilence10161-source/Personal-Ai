@@ -85,6 +85,7 @@ const OP_LEVELS = {
   "smart-input": 2,
   "auto-act": 2,
   act: 2,
+  script: 2,
   "multi-op": 2,
   "multi-action": 2,
   "find-tap": 2,
@@ -1098,7 +1099,7 @@ const MCP_TOOLS = [
   { name: "mab_swipe", description: "(x1,y1) \u0938\u0947 (x2,y2) \u0924\u0915 \u0938\u094D\u0935\u093E\u0907\u092A \u0915\u0930\u0947\u0902\u0964", inputSchema: { type: "object", required: ["x1", "y1", "x2", "y2"], properties: { x1: { type: "number" }, y1: { type: "number" }, x2: { type: "number" }, y2: { type: "number" }, durationMs: { type: "number" } } } },
   { name: "mab_drag", description: "(x1,y1) \u0938\u0947 (x2,y2) \u0924\u0915 \u0921\u094D\u0930\u0948\u0917 \u0915\u0930\u0947\u0902\u0964", inputSchema: { type: "object", required: ["x1", "y1", "x2", "y2"], properties: { x1: { type: "number" }, y1: { type: "number" }, x2: { type: "number" }, y2: { type: "number" }, durationMs: { type: "number" } } } },
   { name: "mab_zoom", description: "Two-finger pinch zoom (direction: in|out) \u2014 maps/photos/web \u092A\u0930\u0964", inputSchema: { type: "object", properties: { direction: { type: "string", enum: ["in", "out"] }, x: { type: "number" }, y: { type: "number" } } } },
-  { name: "mab_type", description: "\u092B\u093C\u094B\u0915\u0938 \u0915\u093F\u090F \u0917\u090F \u0907\u0928\u092A\u0941\u091F \u092B\u093C\u0940\u0932\u094D\u0921 \u092E\u0947\u0902 \u091F\u0947\u0915\u094D\u0938\u094D\u091F \u0932\u093F\u0916\u0947\u0902 (mode: replace|append)\u0964", inputSchema: { type: "object", required: ["text"], properties: { text: { type: "string" }, mode: { type: "string", enum: ["replace", "append"] } } } },
+  { name: "mab_type", description: "\u092B\u093C\u094B\u0915\u0938 \u0915\u093F\u090F \u0917\u090F \u0907\u0928\u092A\u0941\u091F \u092B\u093C\u0940\u0932\u094D\u0921 \u092E\u0947\u0902 \u091F\u0947\u0915\u094D\u0938\u094D\u091F \u0932\u093F\u0916\u0947\u0902 (mode: replace|append, ACTION_SET_TEXT instant, max 5000 \u0905\u0915\u094D\u0937\u0930)\u0964", inputSchema: { type: "object", required: ["text"], properties: { text: { type: "string" }, mode: { type: "string", enum: ["replace", "append"] } } } },
   { name: "mab_paste", description: "\u092B\u093C\u094B\u0915\u0938 \u0915\u093F\u090F \u0917\u090F \u0907\u0928\u092A\u0941\u091F \u092E\u0947\u0902 \u091F\u0947\u0915\u094D\u0938\u094D\u091F paste \u0915\u0930\u0947\u0902 (clipboard + ACTION_PASTE)\u0964", inputSchema: { type: "object", required: ["text"], properties: { text: { type: "string" } } } },
   { name: "mab_select_all", description: "\u092B\u093C\u094B\u0915\u0938 \u0915\u093F\u090F \u0917\u090F \u0907\u0928\u092A\u0941\u091F \u092E\u0947\u0902 \u0938\u092D\u0940 \u091F\u0947\u0915\u094D\u0938\u094D\u091F select \u0915\u0930\u0947\u0902\u0964", inputSchema: { type: "object", properties: {} } },
   { name: "mab_toggle", description: "Switch/CheckBox \u0915\u094B toggle \u0915\u0930\u0947\u0902 (to: on|off optional)\u0964", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" }, to: { type: "string", enum: ["on", "off"] } } } },
@@ -1167,7 +1168,7 @@ const MCP_TOOLS = [
   { name: "mab_settle", description: "UI settle \u0915\u093E \u0907\u0902\u0924\u091C\u093C\u093E\u0930 \u0915\u0930\u0947\u0902 \u2014 two consecutive identical snapshots \u0924\u0915 poll \u0915\u0930\u0947\u0902 (fixed sleeps \u0915\u0947 \u092C\u091C\u093E\u092F faster, animated screens \u092A\u0930 reliable)\u0964", inputSchema: { type: "object", properties: { maxWaitMs: { type: "number" } } } },
   { name: "mab_capture_enable", description: "MediaProjection capture session \u0936\u0941\u0930\u0942 \u0915\u0930\u0947\u0902 \u2014 \u092B\u094B\u0928 \u092A\u0930 \u0905\u0928\u0941\u092E\u0924\u093F dialog \u0906\u0924\u093E \u0939\u0948, \u090F\u0915 \u092C\u093E\u0930 \u0926\u092C\u093E\u090F\u0901 (fast screenshots)\u0964", inputSchema: { type: "object", properties: {} } },
   { name: "mab_capture_status", description: "MediaProjection capture session \u0915\u0940 \u0938\u094D\u0925\u093F\u0924\u093F \u0926\u0947\u0916\u0947\u0902 (active/cached)\u0964", inputSchema: { type: "object", properties: {} } },
-  { name: "mab_key_event", description: "\u092E\u0949\u0928\u093F\u091F\u0930 key event g\xF6nder\u0947\u0902 \u2014 back/home/recents/enter/volume-up/volume-down\u0964", inputSchema: { type: "object", required: ["key"], properties: { key: { type: "string" } } } },
+  { name: "mab_key_event", description: "\u092E\u0949\u0928\u093F\u091F\u0930 key event g\xF6nder\u0947\u0902 \u2014 back/home/recents/notifications/volume-up/volume-down/enter/del\u0964", inputSchema: { type: "object", required: ["key"], properties: { key: { type: "string" } } } },
   { name: "mab_swipe", description: "\u0915 oordinates \u0915\u0947 \u092C\u0940\u091A swipe gesture \u092D\u0947\u091C\u0947\u0902\u0964", inputSchema: { type: "object", required: ["x1", "y1", "x2", "y2"], properties: { x1: { type: "number" }, y1: { type: "number" }, x2: { type: "number" }, y2: { type: "number" }, durationMs: { type: "number" } } } },
   { name: "mab_swipe_element", description: "element \u0938\u0947 \u0936\u0941\u0930\u0942 \u0939\u094B\u0915\u0930 direction \u092E\u0947\u0902 swipe \u0915\u0930\u0947\u0902 (scroll/drag)\u0964", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" }, direction: { type: "string" }, distance: { type: "number" }, durationMs: { type: "number" } } } },
   { name: "mab_double_tap_element", description: "specific element \u092A\u0930 double-tap \u0915\u0930\u0947\u0902\u0964", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" } } } },
@@ -1307,7 +1308,10 @@ async function callMcpTool(name, args) {
   }
   if (name === "mab_find_tap") return { content: [{ type: "text", text: JSON.stringify(await handleFindTap(args)) }] };
   if (name === "mab_multi_action") return { content: [{ type: "text", text: JSON.stringify(await handleMultiAction(args)) }] };
-  if (name === "mab_act") return { content: [{ type: "text", text: JSON.stringify(await handleAct(args)) }] };
+  if (name === "mab_act") {
+    const d = await executeOp("act", args);
+    return { content: [{ type: "text", text: JSON.stringify(d) }] };
+  }
   if (name === "mab_wait_for") return { content: [{ type: "text", text: JSON.stringify(await handleWaitFor(args)) }] };
   if (name === "mab_navigate") return { content: [{ type: "text", text: JSON.stringify(await handleNavigate(args)) }] };
   if (name === "mab_status") return { content: [{ type: "text", text: JSON.stringify(await handleStatus()) }] };
@@ -1330,7 +1334,19 @@ async function callMcpTool(name, args) {
       ]
     };
   }
-  if (name === "mab_script") return { content: [{ type: "text", text: JSON.stringify(await handleScript(args)) }] };
+  if (name === "mab_script") {
+    try {
+      const d = await executeOp("script", args);
+      return { content: [{ type: "text", text: JSON.stringify(d) }] };
+    } catch (e) {
+      const code = e instanceof HubError ? e.code : "";
+      if (code === "VALIDATION" || code === "UNKNOWN_OP") {
+        const h = await handleScript(args);
+        return { content: [{ type: "text", text: JSON.stringify(h) }] };
+      }
+      throw e;
+    }
+  }
   if (name === "mab_confirm") {
     const c = await consumeConfirmation(String(args.confId || ""));
     if (!c) throw new HubError(404, "CONFIRM_NOT_FOUND", "\u092A\u0941\u0937\u094D\u091F\u093F \u091F\u094B\u0915\u0928 \u0905\u092E\u093E\u0928\u094D\u092F \u092F\u093E \u0938\u092E\u092F-\u0938\u092E\u093E\u092A\u094D\u0924 \u0939\u0948");
@@ -1525,7 +1541,15 @@ Deno.serve(async (req) => {
     }
     if (req.method === "POST" && rawPath === "/v1/script") {
       const body = await req.json().catch(() => ({}));
-      return jsonRes({ ok: true, data: await handleScript(body) });
+      let data;
+      try {
+        data = await executeOp("script", body);
+      } catch (e) {
+        const code = e instanceof HubError ? e.code : "";
+        if (code === "VALIDATION" || code === "UNKNOWN_OP") data = await handleScript(body);
+        else throw e;
+      }
+      return jsonRes({ ok: true, data });
     }
     if (req.method === "POST" && rawPath.startsWith("/v1/memory/")) {
       const m = rawPath.slice("/v1/memory/".length);

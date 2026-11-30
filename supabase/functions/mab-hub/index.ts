@@ -94,6 +94,7 @@ const OP_LEVELS: Record<string, number> = {
   "smart-input": 2,
   "auto-act": 2,
   act: 2,
+  script: 2,
   "multi-op": 2,
   "multi-action": 2,
   "find-tap": 2,
@@ -1223,7 +1224,7 @@ const MCP_TOOLS = [
   { name: "mab_swipe", description: "(x1,y1) से (x2,y2) तक स्वाइप करें।", inputSchema: { type: "object", required: ["x1", "y1", "x2", "y2"], properties: { x1: { type: "number" }, y1: { type: "number" }, x2: { type: "number" }, y2: { type: "number" }, durationMs: { type: "number" } } } },
   { name: "mab_drag", description: "(x1,y1) से (x2,y2) तक ड्रैग करें।", inputSchema: { type: "object", required: ["x1", "y1", "x2", "y2"], properties: { x1: { type: "number" }, y1: { type: "number" }, x2: { type: "number" }, y2: { type: "number" }, durationMs: { type: "number" } } } },
   { name: "mab_zoom", description: "Two-finger pinch zoom (direction: in|out) — maps/photos/web पर।", inputSchema: { type: "object", properties: { direction: { type: "string", enum: ["in", "out"] }, x: { type: "number" }, y: { type: "number" } } } },
-  { name: "mab_type", description: "फ़ोकस किए गए इनपुट फ़ील्ड में टेक्स्ट लिखें (mode: replace|append)।", inputSchema: { type: "object", required: ["text"], properties: { text: { type: "string" }, mode: { type: "string", enum: ["replace", "append"] } } } },
+  { name: "mab_type", description: "फ़ोकस किए गए इनपुट फ़ील्ड में टेक्स्ट लिखें (mode: replace|append, ACTION_SET_TEXT instant, max 5000 अक्षर)।", inputSchema: { type: "object", required: ["text"], properties: { text: { type: "string" }, mode: { type: "string", enum: ["replace", "append"] } } } },
   { name: "mab_paste", description: "फ़ोकस किए गए इनपुट में टेक्स्ट paste करें (clipboard + ACTION_PASTE)।", inputSchema: { type: "object", required: ["text"], properties: { text: { type: "string" } } } },
   { name: "mab_select_all", description: "फ़ोकस किए गए इनपुट में सभी टेक्स्ट select करें।", inputSchema: { type: "object", properties: {} } },
   { name: "mab_toggle", description: "Switch/CheckBox को toggle करें (to: on|off optional)।", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" }, to: { type: "string", enum: ["on", "off"] } } } },
@@ -1292,7 +1293,7 @@ const MCP_TOOLS = [
   { name: "mab_settle", description: "UI settle का इंतज़ार करें — two consecutive identical snapshots तक poll करें (fixed sleeps के बजाय faster, animated screens पर reliable)।", inputSchema: { type: "object", properties: { maxWaitMs: { type: "number" } } } },
   { name: "mab_capture_enable", description: "MediaProjection capture session शुरू करें — फोन पर अनुमति dialog आता है, एक बार दबाएँ (fast screenshots)।", inputSchema: { type: "object", properties: {} } },
   { name: "mab_capture_status", description: "MediaProjection capture session की स्थिति देखें (active/cached)।", inputSchema: { type: "object", properties: {} } },
-  { name: "mab_key_event", description: "मॉनिटर key event gönderें — back/home/recents/enter/volume-up/volume-down।", inputSchema: { type: "object", required: ["key"], properties: { key: { type: "string" } } } },
+  { name: "mab_key_event", description: "मॉनिटर key event gönderें — back/home/recents/notifications/volume-up/volume-down/enter/del।", inputSchema: { type: "object", required: ["key"], properties: { key: { type: "string" } } } },
   { name: "mab_swipe", description: "क oordinates के बीच swipe gesture भेजें।", inputSchema: { type: "object", required: ["x1", "y1", "x2", "y2"], properties: { x1: { type: "number" }, y1: { type: "number" }, x2: { type: "number" }, y2: { type: "number" }, durationMs: { type: "number" } } } },
   { name: "mab_swipe_element", description: "element से शुरू होकर direction में swipe करें (scroll/drag)।", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" }, direction: { type: "string" }, distance: { type: "number" }, durationMs: { type: "number" } } } },
   { name: "mab_double_tap_element", description: "specific element पर double-tap करें।", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, class: { type: "string" }, exact: { type: "boolean" } } } },
@@ -1435,7 +1436,12 @@ async function callMcpTool(name: string, args: Record<string, unknown>) {
   }
   if (name === "mab_find_tap") return { content: [{ type: "text", text: JSON.stringify(await handleFindTap(args)) }] };
   if (name === "mab_multi_action") return { content: [{ type: "text", text: JSON.stringify(await handleMultiAction(args)) }] };
-  if (name === "mab_act") return { content: [{ type: "text", text: JSON.stringify(await handleAct(args)) }] };
+  if (name === "mab_act") {
+    // v2.5.17: device-side act op — find+act+settle+verify all in ONE device call (1 RTT).
+    // Was hub-side handleAct (3-5 RTTs: tap-element + type + settle + screen-summary + screenshot).
+    const d = await executeOp("act", args);
+    return { content: [{ type: "text", text: JSON.stringify(d) }] };
+  }
   if (name === "mab_wait_for") return { content: [{ type: "text", text: JSON.stringify(await handleWaitFor(args)) }] };
   if (name === "mab_navigate") return { content: [{ type: "text", text: JSON.stringify(await handleNavigate(args)) }] };
   if (name === "mab_status") return { content: [{ type: "text", text: JSON.stringify(await handleStatus()) }] };
@@ -1459,7 +1465,21 @@ async function callMcpTool(name: string, args: Record<string, unknown>) {
       ],
     };
   }
-  if (name === "mab_script") return { content: [{ type: "text", text: JSON.stringify(await handleScript(args)) }] };
+  if (name === "mab_script") {
+    // v2.5.17: device-side script op — entire flow runs on-device in ONE RTT.
+    // Falls back to hub-side handleScript (N RTTs) only if the device lacks the op (old APK).
+    try {
+      const d = await executeOp("script", args);
+      return { content: [{ type: "text", text: JSON.stringify(d) }] };
+    } catch (e) {
+      const code = e instanceof HubError ? e.code : "";
+      if (code === "VALIDATION" || code === "UNKNOWN_OP") {
+        const h = await handleScript(args);
+        return { content: [{ type: "text", text: JSON.stringify(h) }] };
+      }
+      throw e;
+    }
+  }
   if (name === "mab_confirm") {
     const c = await consumeConfirmation(String(args.confId || ""));
     if (!c) throw new HubError(404, "CONFIRM_NOT_FOUND", "पुष्टि टोकन अमान्य या समय-समाप्त है");
@@ -1685,7 +1705,16 @@ Deno.serve(async (req) => {
 
     if (req.method === "POST" && rawPath === "/v1/script") {
       const body = await req.json().catch(() => ({}));
-      return jsonRes({ ok: true, data: await handleScript(body) });
+      // v2.5.17: device-side script op first (1 RTT); hub-side fallback for old APKs
+      let data;
+      try {
+        data = await executeOp("script", body);
+      } catch (e) {
+        const code = e instanceof HubError ? e.code : "";
+        if (code === "VALIDATION" || code === "UNKNOWN_OP") data = await handleScript(body);
+        else throw e;
+      }
+      return jsonRes({ ok: true, data });
     }
 
     if (req.method === "POST" && rawPath.startsWith("/v1/memory/")) {
