@@ -1220,6 +1220,13 @@ object CommandExecutor {
                 }
             }
         }
+        val verifyObj = JSONObject().put("summary", summary)
+        if (shotBase64 == null) {
+            verifyObj.put("screenshot", JSONObject().put("null", true))
+        } else {
+            verifyObj.put("screenshot", JSONObject()
+                .put("width", shotW).put("height", shotH).put("base64", shotBase64))
+        }
         return JSONObject()
             .put("ok", actOk)
             .put("action", action)
@@ -1229,11 +1236,7 @@ object CommandExecutor {
             .put("fingerprint", summary.optString("fingerprint", ""))
             .put("foreground", summary.optString("foreground", ""))
             .put("nodes", summary.optInt("nodes", 0))
-            .put("verify", JSONObject()
-                .put("summary", summary)
-                .put("screenshot", shotBase64 == null
-                    ? JSONObject().put("null", true)
-                    : JSONObject().put("width", shotW).put("height", shotH).put("base64", shotBase64)))
+            .put("verify", verifyObj)
     }
 
     /** v2.5.17: script — run a multi-step flow device-side in ONE RTT (replaces hub-side
