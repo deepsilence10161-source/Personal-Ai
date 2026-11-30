@@ -1283,7 +1283,7 @@ object CommandExecutor {
         if (pkg.isEmpty()) throw OpException("VALIDATION", "unsupported app: $app")
         val sum = screenSummary(120)
         val fg = sum.optString("foreground", "")
-        const val ready = fg == pkg && sum.optInt("nodes", 0) > 0
+        val ready = fg == pkg && sum.optInt("nodes", 0) > 0
         return JSONObject()
             .put("app", app).put("package", pkg)
             .put("foreground", fg)
@@ -1414,8 +1414,11 @@ object CommandExecutor {
         val nodes = snap.optJSONArray("nodes") ?: JSONArray()
         val chats = JSONArray()
         var count = 0
-        for (i in 0 until nodes.length() && count < limit) {
-            val n = nodes.optJSONObject(i) ?: continue
+        var i = 0
+        while (i < nodes.length() && count < limit) {
+            val n = nodes.optJSONObject(i)
+            i++
+            if (n == null) continue
             val txt = n.optString("text", "").trim()
             if (txt.isEmpty()) continue
             if (n.optBoolean("clickable", false) || n.optBoolean("editable", false)) {
