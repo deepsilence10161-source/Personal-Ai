@@ -101,6 +101,12 @@
         <button class="act" onclick="runOp()">▶ Run Op</button>
         <button class="act sec" onclick="screenshotOp()">📷 Shot</button>
         <button class="act sec" onclick="fingerprint()"># Fingerprint</button>
+        <button class="act sec" onclick="quickOp('vision',{})">👁 Vision</button>
+        <button class="act sec" onclick="quickOp('ui-tree',{maxNodes:200,maxDepth:20})">🌳 UI Tree</button>
+        <button class="act sec" onclick="quickOp('status',{})">⚙ Status</button>
+        <button class="act sec" onclick="quickOp('zoom',{direction:'in'})">🔍+ Zoom</button>
+        <button class="act sec" onclick="quickOp('zoom',{direction:'out'})">🔍− Zoom</button>
+        <button class="act sec" onclick="quickOp('dismiss-keyboard',{})">⌨ Dismiss</button>
       </div>
       <div class="console" id="log"></div>
     </div>
@@ -174,6 +180,15 @@ async function ocr() {
   const j = await r.json();
   if (j.ok && j.data) { $('ocrT').textContent = (j.data.text || '').slice(0, 120); log('✓ OCR ' + (j.data.text||'').length + ' chars', 'ok'); }
   else log('✗ OCR ' + (j.error?.message || 'failed'), 'err');
+}
+async function quickOp(op, args) {
+  log('-> ' + op + ' ' + JSON.stringify(args), 'cmd');
+  const r = await api('/v1/op', { method: 'POST', body: JSON.stringify({ op, args }) });
+  const j = await r.json();
+  if (j.ok && j.data) {
+    const s = JSON.stringify(j.data);
+    log('OK ' + op + ' -> ' + (s.length > 200 ? s.slice(0,200)+'...' : s), 'ok');
+  } else log('FAIL ' + op + ': ' + (j.error?.message||''), 'err');
 }
 async function runOp() {
   const op = $('opName').value.trim(), args = $('opArgs').value.trim();
