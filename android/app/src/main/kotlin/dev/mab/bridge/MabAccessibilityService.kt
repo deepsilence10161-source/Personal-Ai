@@ -275,6 +275,52 @@ class MabAccessibilityService : AccessibilityService() {
             ms.coerceIn(500L, 5000L)
         )
 
+    /** v2.5: two-finger pinch — spanStart→spanEnd. spanEnd>spanStart = zoom in (fingers apart). */
+    fun gesturePinch(cx: Int, cy: Int, spanStart: Int, spanEnd: Int, ms: Long): Boolean {
+        val dur = ms.coerceIn(150L, 4000L)
+        val latch = CountDownLatch(1)
+        val ok = AtomicBoolean(false)
+        val s1 = GestureDescription.StrokeDescription(
+            Path().apply {
+                moveTo((cx - spanStart / 2f).toFloat(), cy.toFloat())
+                lineTo((cx - spanEnd / 2f).toFloat(), cy.toFloat())
+            }, 0L, dur
+        )
+        val s2 = GestureDescription.StrokeDescription(
+            Path().apply {
+                moveTo((cx + spanStart / 2f).toFloat(), cy.toFloat())
+                lineTo((cx + spanEnd / 2f).toFloat(), cy.toFloat())
+            }, 0L, dur
+        )
+        dispatchGesture(
+            GestureDescription.Builder().addStroke(s1).addStroke(s2).build(),
+            object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription) {
+                    ok.set(true); latch.countDown()
+                }
+                override fun onCancelled(gestureDescription: GestureDescription) { latch.countDown() }
+            },
+            null
+        )
+        val done = latch.await(9, TimeUnit.SECONDS) && ok.get()
+        if (done) invalidateTree()
+        return done
+    }
+
+    /** v2.5: convenience — pinch zoom in/out around a center point (defaults to screen center). */
+    fun zoom(direction: String, cx: Int, cy: Int): JSONObject {
+        val w = displayWidth(); val h = displayHeight()
+        val ccx = if (cx <= 0) w / 2 else cx
+        val ccy = if (cy <= 0) h / 2 else cy
+        val spanStart = (minOf(w, h) * 0.18f).toInt().coerceAtLeast(40)
+        val ok = if (direction == "out" || direction == "zoom-out") {
+            gesturePinch(ccx, ccy, spanStart, spanStart / 3, 300L) // fingers together
+        } else {
+            gesturePinch(ccx, ccy, spanStart, spanStart * 2, 300L) // fingers apart
+        }
+        return JSONObject().put("zoomed", ok).put("direction", direction).put("cx", ccx).put("cy", ccy)
+    }
+
     fun scrollGesture(direction: String): Boolean {
         val cx = displayWidth() / 2
         val cy = displayHeight() / 2

@@ -411,6 +411,11 @@ object CommandExecutor {
             "double-tap" -> JSONObject()
                 .put("done", a.gestureDoubleTap(coord(args, "x"), coord(args, "y")))
                 .put("foreground", a.getLastPackage())
+            "zoom" -> a.zoom(
+                args.optString("direction", "in"),
+                if (args.has("x")) coord(args, "x") else 0,
+                if (args.has("y")) coord(args, "y") else 0,
+            ).put("foreground", a.getLastPackage())
             "drag" -> JSONObject()
                 .put(
                     "done",
