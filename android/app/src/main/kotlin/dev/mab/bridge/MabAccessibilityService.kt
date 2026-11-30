@@ -457,6 +457,24 @@ class MabAccessibilityService : AccessibilityService() {
         return JSONObject().put("dismissed", done)
     }
 
+    /** v2.5: dispatch an IME action (done/next/go/send/previous) on the focused field — form submission. */
+    fun imeAction(action: String): JSONObject {
+        val root = appRoot() ?: return JSONObject().put("done", false).put("error", "root नहीं")
+        val node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?: findEditable(root, 0)
+            ?: return JSONObject().put("done", false).put("error", "focused input नहीं")
+        val act = when (action.lowercase()) {
+            "next" -> AccessibilityNodeInfo.ACTION_NEXT
+            "go" -> AccessibilityNodeInfo.ACTION_GO
+            "send" -> AccessibilityNodeInfo.ACTION_SEND
+            "previous" -> AccessibilityNodeInfo.ACTION_PREVIOUS
+            else -> AccessibilityNodeInfo.ACTION_DONE
+        }
+        val ok = node.performAction(act)
+        if (ok) invalidateTree()
+        return JSONObject().put("done", ok).put("action", act)
+    }
+
     fun getLastPackage(): String? = lastPackage
 
     private fun findEditable(node: AccessibilityNodeInfo?, depth: Int): AccessibilityNodeInfo? {
