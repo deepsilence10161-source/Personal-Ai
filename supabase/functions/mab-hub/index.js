@@ -185,11 +185,12 @@ async function dbRest(path, init = {}) {
   return await fetch(`${SUPABASE_URL}/rest/v1/${path}`, { ...init, headers });
 }
 async function runSql(sql) {
-  await fetch(`${SUPABASE_URL}/sql/v1/query`, {
+  const r = await fetch(`${SUPABASE_URL}/sql/v1/query`, {
     method: "POST",
     headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}`, "Content-Type": "application/json" },
     body: JSON.stringify({ query: sql })
   });
+  if (!r.ok) throw new HubError(500, "SQL", `runSql failed ${r.status}: ${(await r.text()).slice(0, 300)}`);
 }
 let macrosTableReady = false;
 async function ensureMacrosTable() {
