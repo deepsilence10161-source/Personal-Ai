@@ -662,7 +662,9 @@ class MabAccessibilityService : AccessibilityService() {
         val interactive = mutableListOf<Pair<Int, JSONObject>>()
         var i = 0
         while (i < nodesArr.length()) {
-            val n = nodesArr.optJSONObject(i) ?: run { i++; continue }
+            val raw = nodesArr.optJSONObject(i)
+            if (raw == null) { i++; continue }
+            val n = raw
             i++
             if (n.optBoolean("clickable", false) || n.optBoolean("editable", false)
                 || n.optBoolean("scrollable", false)) {
@@ -701,7 +703,7 @@ class MabAccessibilityService : AccessibilityService() {
         // auto-router: detect insufficient tree (canvas/game/opaque screens)
         // heuristic: very few useful nodes, OR nearly all nodes are generic/opaque with no label
         val usefulNodes = arr.length()
-        val labeledNodes = (0 until arr.length()).count { arr.optJSONObject(it)?.optString("label", "").isNotEmpty() }
+        val labeledNodes = (0 until arr.length()).count { arr.optJSONObject(it)?.optString("label", "")?.isNotEmpty() == true }
         val needScreenshot = usefulNodes < 8 || (usefulNodes > 0 && labeledNodes / usefulNodes.toFloat() < 0.15)
         return JSONObject()
             .put("width", snap.optInt("width", 0))
@@ -735,7 +737,7 @@ class MabAccessibilityService : AccessibilityService() {
 
     private fun JSONObject.boundsCenterY(): Int {
         val b = optString("bounds", "")
-        val nums = b.matchAll(Regex("\\d+")).map { it.value.toInt() }.toList()
+        val nums = Regex("\\d+").findAll(b).map { it.value.toInt() }.toList()
         if (nums.size < 4) return Int.MAX_VALUE
         return (nums[1] + nums[3]) / 2
     }
