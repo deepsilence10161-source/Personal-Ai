@@ -817,6 +817,24 @@ async function handleNavigate(args: Record<string, unknown>) {
   return { app: pkg, opened: true, summary: sum };
 }
 
+/** v2.5: self-diagnostic — the agent checks its own readiness in one call:
+ *  device health, battery, a11y state, foreground app, version, connectivity. */
+async function handleStatus() {
+  const [ping, battery, specs, summary] = await Promise.all([
+    executeOp("ping", {}).catch(() => ({ ok: false })),
+    executeOp("battery", {}).catch(() => null),
+    executeOp("device-specs", {}).catch(() => null),
+    executeOp("screen-summary", { maxNodes: 40 }).catch(() => null),
+  ]);
+  return {
+    connected: ping?.ok === true,
+    battery,
+    device: specs,
+    foreground: (summary as Record<string, unknown>)?.foreground || null,
+    ready: ping?.ok === true,
+  };
+}
+
 async function handleMultiAction(args: Record<string, unknown>) {
   const steps = args.steps as Array<{ op: string; args?: Record<string, unknown> }>;
   if (!Array.isArray(steps) || steps.length < 1 || steps.length > 10) {
@@ -1048,6 +1066,7 @@ const MCP_TOOLS = [
   { name: "mab_act", description: "Agent act+verify primitive — element resolve kar action (tap/input/long-press/scroll/paste) करो, settle करो, और verification snapshot (summary + screenshot) एक्क ही round-trip में वापस पाओ।", inputSchema: { type: "object", properties: { action: { type: "string", enum: ["tap", "input", "long-press", "scroll", "paste"] }, text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, x: { type: "number" }, y: { type: "number" }, actionText: { type: "string" }, mode: { type: "string" }, direction: { type: "string" }, durationMs: { type: "number" }, settleMs: { type: "number" }, verify: { type: "boolean" } } } },
   { name: "mab_wait_for", description: "condition true hone तक poll करो — text/element appear, screen change, ya text clear। Agent का 'ready ho jao' primitive।", inputSchema: { type: "object", required: ["condition"], properties: { condition: { type: "string", enum: ["text", "element", "change", "clear"] }, text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, timeoutMs: { type: "number" }, pollMs: { type: "number" } } } },
   { name: "mab_navigate", description: "App ko friendly name ya package se open करो, settle करो, aur loaded state (summary) verify करो।", inputSchema: { type: "object", required: ["app"], properties: { app: { type: "string" } } } },
+  { name: "mab_status", description: "Self-diagnostic — device health, battery, a11y, foreground, version एक ही call में (agent apni readiness check kare)।", inputSchema: { type: "object", properties: {} } },
   { name: "mab_multi_op", description: "Device-side batch — nhiều op device पर एक ही कॉल में चलाएँ (hub round-trips के बजाय fastest path, tap+screen+tap एक साथ)।", inputSchema: { type: "object", required: ["steps"], properties: { steps: { type: "array" } } } },
   { name: "mab_screenshot_latest", description: "क्लाउड कैश से नवीनतम स्क्रीनशॉट तुरंत लें (live screen viewing — fastest path, कोई फोन round-trip नहीं)।", inputSchema: { type: "object", properties: {} } },
   { name: "mab_screen_push", description: "फोन से एक स्क्रीनशॉट क्लाउड कैश में डालें (device-side push, live viewer के लिए)।", inputSchema: { type: "object", required: ["base64"], properties: { base64: { type: "string" }, width: { type: "number" }, height: { type: "number" }, via: { type: "string" } } } },
@@ -1204,6 +1223,7 @@ async function callMcpTool(name: string, args: Record<string, unknown>) {
   if (name === "mab_act") return { content: [{ type: "text", text: JSON.stringify(await handleAct(args)) }] };
   if (name === "mab_wait_for") return { content: [{ type: "text", text: JSON.stringify(await handleWaitFor(args)) }] };
   if (name === "mab_navigate") return { content: [{ type: "text", text: JSON.stringify(await handleNavigate(args)) }] };
+  if (name === "mab_status") return { content: [{ type: "text", text: JSON.stringify(await handleStatus()) }] };
   if (name === "mab_vision") {
     // Unified vision state: screenshot + OCR + screen summary in one tool call
     const shot = await executeOp("screenshot", { maxWidth: 720, quality: 55 });
