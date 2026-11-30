@@ -32,6 +32,7 @@ import java.util.zip.ZipFile
 import okhttp3.OkHttpClient
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
+import com.google.mlkit.vision.text.TextBlock
 import com.google.mlkit.vision.text.InputImage
 import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions
 import okhttp3.Request
@@ -609,10 +610,10 @@ object CommandExecutor {
                 )
                 val image = InputImage.fromBitmap(bmp, 0)
                 recognizer.process(image)
-                    .addOnSuccessListener { visionText ->
+                    .addOnSuccessListener { visionText: TextBlock ->
                         out = JSONObject().put("ok", true).put("text", visionText.text.take(4000))
                     }
-                    .addOnFailureListener { e ->
+                    .addOnFailureListener { e: Exception ->
                         out = JSONObject().put("ok", false).put("error", e.message ?: "ocr failed")
                     }
                     .addOnCompleteListener { recognizer.close(); latch.countDown() }
