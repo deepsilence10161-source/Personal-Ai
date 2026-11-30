@@ -203,20 +203,21 @@ object CommandExecutor {
             val results = JSONArray()
             var idx = 0
             while (idx < steps.length()) {
-                val st = steps.optJSONObject(idx) ?: run { idx++; continue }
+                val st = steps.optJSONObject(idx)
+                idx++
+                if (st == null) continue
                 val subOp = st.optString("op", "")
                 val subArgs = st.optJSONObject("args") ?: JSONObject()
                 val sub = try {
                     JSONObject().put("ok", true).put("data", exec(ctx, subOp, subArgs))
                 } catch (e: OpException) {
-                    JSONObject().put("ok", false).put("error", e.code, e.message ?: "")
+                    JSONObject().put("ok", false).put("code", e.code).put("error", e.message ?: "")
                 } catch (e: Exception) {
-                    JSONObject().put("ok", false).put("error", "APP_ERROR", e.message ?: "")
+                    JSONObject().put("ok", false).put("code", "APP_ERROR").put("error", e.message ?: "")
                 }
-                sub.put("step", idx).put("op", subOp)
+                sub.put("step", idx - 1).put("op", subOp)
                 results.put(sub)
                 if (!sub.optBoolean("ok", false) && st.optString("onError", "stop") != "continue") break
-                idx++
             }
             return JSONObject().put("executed", results.length()).put("results", results)
         }
