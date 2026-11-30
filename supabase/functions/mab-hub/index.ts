@@ -208,38 +208,17 @@ async function dbRest(path: string, init: RequestInit = {}): Promise<Response> {
   return await fetch(`${SUPABASE_URL}/rest/v1/${path}`, { ...init, headers });
 }
 
-/** Run a SQL statement via the Supabase SQL endpoint (service role). */
-async function runSql(sql: string): Promise<void> {
-  const r = await fetch(`${SUPABASE_URL}/sql/v1/query`, {
-    method: "POST",
-    headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ query: sql }),
-  });
-  const text = await r.text();
-  let status = "";
-  try { status = JSON.parse(text).status || ""; } catch { /* raw body */ }
-  if (!r.ok || status === "error")
-    throw new HubError(500, "SQL", `runSql failed ${r.status} [${status}]: ${text.slice(0, 400)}`);
+/** Supabase Storage op (service role) — used to persist macros as JSON objects (no DDL needed). */
+async function storageOp(path: string, init: RequestInit = {}): Promise<Response> {
+  const headers: Record<string, string> = {
+    apikey: SERVICE_KEY,
+    Authorization: `Bearer ${SERVICE_KEY}`,
+    ...(init.headers as Record<string, string> || {}),
+  };
+  return await fetch(`${SUPABASE_URL}/storage/v1/object/${path}`, { ...init, headers });
 }
-
-/** Self-bootstrap the mab_macros table on first use (idempotent). */
-let macrosTableReady = false;
-async function ensureMacrosTable(): Promise<void> {
-  if (macrosTableReady) return;
-  await runSql(`CREATE TABLE IF NOT EXISTS mab_macros (
-    id uuid primary key default gen_random_uuid(),
-    name text unique not null,
-    steps jsonb not null,
-    created_at timestamptz default now(),
-    updated_at timestamptz default now()
-  );
-  ALTER TABLE mab_macros ENABLE ROW LEVEL SECURITY;
-  CREATE POLICY IF NOT EXISTS macros_select ON mab_macros FOR SELECT USING (true);
-  CREATE POLICY IF NOT EXISTS macros_insert ON mab_macros FOR INSERT WITH CHECK (true);
-  CREATE POLICY IF NOT EXISTS macros_update ON mab_macros FOR UPDATE USING (true);
-  CREATE POLICY IF NOT EXISTS macros_delete ON mab_macros FOR DELETE USING (true);`);
-  macrosTableReady = true;
-}
+const MACRO_BUCKET = "public";
+const MACRO_PREFIX = "macros/";
 
 async function getDeviceRow() {
   const r = await dbRest("mab_devices?device_id=eq.default&select=*");
@@ -907,58 +886,50 @@ async function handleFindBest(args: Record<string, unknown>) {
 }
 
 /** v2.5: named reusable macros — save a sequence of ops, list, play, delete.
- *  Macros are the agent's "remembered procedures" for repeated tasks (AI-native). */
+ *  Persisted as JSON objects in Supabase Storage (no DDL needed). AI-native "remembered procedures". */
 async function handleMacroSave(args: Record<string, unknown>) {
-  await ensureMacrosTable();
   const name = String(args.name || "").trim();
   if (!name) throw new HubError(400, "VALIDATION", "macro name आवश्यक है");
   const steps = args.steps as Array<{ op: string; args?: Record<string, unknown> }>;
   if (!Array.isArray(steps) || steps.length < 1)
     throw new HubError(400, "VALIDATION", "steps array आवश्यक है (1+ items)");
-  // upsert by name
-  const existing = await dbRest(`mab_macros?select=id&name=eq.${encodeURIComponent(name)}&limit=1`);
-  const existJson = await existing.json().catch(() => []);
-  const row = Array.isArray(existJson) ? existJson[0] : null;
   const body = JSON.stringify({ name, steps, updated_at: new Date().toISOString() });
-  if (row?.id) {
-    const pr = await dbRest(`mab_macros?id=eq.${encodeURIComponent(String(row.id))}`, {
-      method: "PATCH", headers: { "Content-Type": "application/json", "Prefer": "return=representation" }, body,
-    });
-    if (!pr.ok) throw new HubError(500, "DB", `macro update failed: ${pr.status} ${await pr.text()}`);
-  } else {
-    const pr = await dbRest("mab_macros", {
-      method: "POST", headers: { "Content-Type": "application/json", "Prefer": "return=representation" }, body,
-    });
-    if (!pr.ok) throw new HubError(500, "DB", `macro insert failed: ${pr.status} ${await pr.text()}`);
-  }
+  const r = await storageOp(`${MACRO_BUCKET}/${MACRO_PREFIX}${encodeURIComponent(name)}.json`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-upsert": "true" },
+    body,
+  });
+  if (!r.ok && r.status !== 409) throw new HubError(500, "STORAGE", `macro save failed: ${r.status} ${(await r.text()).slice(0, 200)}`);
   return { saved: true, name, steps: steps.length };
 }
 
 async function handleMacroList() {
-  await ensureMacrosTable();
-  const r = await dbRest(`mab_macros?select=name,steps,updated_at&order=updated_at.desc`);
+  const r = await storageOp(`${MACRO_BUCKET}?prefix=${MACRO_PREFIX}&limit=100`);
   const rows = await r.json().catch(() => []);
-  return { macros: Array.isArray(rows) ? rows : [] };
+  const items = Array.isArray(rows) ? rows : [];
+  const macros = items.map((it: { name?: string; metadata?: { updated_at?: string } }) => ({
+    name: String(it.name || "").replace(/\.json$/, "").replace(MACRO_PREFIX, ""),
+    updated_at: it.metadata?.updated_at || null,
+  }));
+  return { macros };
 }
 
 async function handleMacroDelete(args: Record<string, unknown>) {
-  await ensureMacrosTable();
   const name = String(args.name || "").trim();
   if (!name) throw new HubError(400, "VALIDATION", "macro name आवश्यक है");
-  const r = await dbRest(`mab_macros?name=eq.${encodeURIComponent(name)}`, { method: "DELETE" });
+  const r = await storageOp(`${MACRO_BUCKET}/${MACRO_PREFIX}${encodeURIComponent(name)}.json`, { method: "DELETE" });
+  if (!r.ok && r.status !== 404) throw new HubError(500, "STORAGE", `macro delete failed: ${r.status}`);
   return { deleted: true, name };
 }
 
 async function handleMacroPlay(args: Record<string, unknown>) {
-  await ensureMacrosTable();
   const name = String(args.name || "").trim();
   if (!name) throw new HubError(400, "VALIDATION", "macro name आवश्यक है");
-  const r = await dbRest(`mab_macros?select=steps&name=eq.${encodeURIComponent(name)}&limit=1`);
-  const rows = await r.json().catch(() => []);
-  const row = Array.isArray(rows) ? rows[0] : null;
-  if (!row) throw new HubError(404, "NOT_FOUND", `macro "${name}" नहीं मिला`);
-  const steps = (row.steps as Array<{ op: string; args?: Record<string, unknown> }>) || [];
-  // replay via the same engine as multi-action
+  const r = await storageOp(`${MACRO_BUCKET}/${MACRO_PREFIX}${encodeURIComponent(name)}.json`);
+  if (r.status === 404) throw new HubError(404, "NOT_FOUND", `macro "${name}" नहीं मिला`);
+  if (!r.ok) throw new HubError(500, "STORAGE", `macro load failed: ${r.status}`);
+  const row = await r.json().catch(() => null);
+  const steps = ((row?.steps as Array<{ op: string; args?: Record<string, unknown> }>) || []);
   const results: Array<Record<string, unknown>> = [];
   for (const st of steps) {
     try {
