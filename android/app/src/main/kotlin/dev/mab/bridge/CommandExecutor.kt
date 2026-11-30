@@ -1342,7 +1342,7 @@ object CommandExecutor {
             try {
                 a.typeChunked(text, chunkFor(text), 50, 140,
                     mf?.optString("text", null), mf?.optString("desc", null),
-                    mf?.optString("id", null), mf?.optString("class", null), mf?.optBoolean("exact", false))
+                    mf?.optString("id", null), mf?.optString("class", null), mf?.optBoolean("exact", false) ?: false)
             } catch (_: OpException) {
                 a.typeChunkedFirstEditable(text, chunkFor(text), 50, 140)
             }
@@ -1351,7 +1351,7 @@ object CommandExecutor {
             try {
                 a.inputElement(text, "replace",
                     mf?.optString("text", null), mf?.optString("desc", null),
-                    mf?.optString("id", null), mf?.optString("class", null), mf?.optBoolean("exact", false))
+                    mf?.optString("id", null), mf?.optString("class", null), mf?.optBoolean("exact", false) ?: false)
             } catch (_: OpException) {
                 a.typeFirstEditable(text, "replace")
             }
