@@ -451,6 +451,8 @@ object CommandExecutor {
                     .put("done", a.typeText(text, args.optString("mode", "replace")))
                     .put("foreground", a.getLastPackage())
             }
+            "paste" -> a.paste(args.optString("text")).put("foreground", a.getLastPackage())
+            "select-all" -> a.selectAll().put("foreground", a.getLastPackage())
             else -> throw OpException("UNKNOWN_OP", "अज्ञात op: $op")
         }
     }

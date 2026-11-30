@@ -2,6 +2,7 @@ package dev.mab.bridge
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Path
@@ -336,6 +337,32 @@ class MabAccessibilityService : AccessibilityService() {
         val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         if (ok) invalidateTree()
         return ok
+    }
+
+    /** v2.5: paste text into the focused input (sets clipboard + ACTION_PASTE). */
+    fun paste(text: String): JSONObject {
+        val root = appRoot() ?: return JSONObject().put("pasted", false).put("error", "root नहीं")
+        val node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findEditable(root, 0)
+            ?: return JSONObject().put("pasted", false).put("error", "focused input नहीं")
+        // set clipboard so ACTION_PASTE has content
+        try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("mab", text))
+        } catch (_: Exception) {}
+        val ok = node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+        if (ok) invalidateTree()
+        return JSONObject().put("pasted", ok).put("text", text)
+    }
+
+    /** v2.5: select all text in the focused input. */
+    fun selectAll(): JSONObject {
+        val root = appRoot() ?: return JSONObject().put("selected", false).put("error", "root नहीं")
+        val node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?: findEditable(root, 0)
+            ?: return JSONObject().put("selected", false).put("error", "focused input नहीं")
+        val ok = node.performAction(AccessibilityNodeInfo.ACTION_SELECT_ALL)
+        if (ok) invalidateTree()
+        return JSONObject().put("selected", ok)
     }
 
     fun getLastPackage(): String? = lastPackage
