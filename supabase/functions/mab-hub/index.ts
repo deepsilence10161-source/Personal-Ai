@@ -850,6 +850,29 @@ async function handleStatus() {
   };
 }
 
+/** v2.5: find all matching elements and return them RANKED (clickable/interactive first)
+ *  with stable indices + refs — the agent picks index N confidently instead of guessing. */
+async function handleFindBest(args: Record<string, unknown>) {
+  const text = args.text ? String(args.text) : "";
+  const desc = args.desc ? String(args.desc) : "";
+  const id = args.id ? String(args.id) : "";
+  if (!text && !desc && !id) throw new HubError(400, "VALIDATION", "find-best के लिए text, desc या id आवश्यक है");
+  const f = await executeOp("find", {
+    text: text || undefined, desc: desc || undefined, id: id || undefined,
+    exact: !!args.exact, maxResults: Number(args.maxResults || 30),
+  });
+  const matches = ((f as Record<string, unknown>).matches as Array<Record<string, unknown>>) || [];
+  const ranked = matches.map((m) => ({
+    label: String(m.text || m.desc || m.id || "").slice(0, 80),
+    bounds: m.bounds, ref: m.ref, clickable: !!m.clickable, editable: !!m.editable,
+    class: m.class, x: m.x, y: m.y,
+  }));
+  // Interactive elements first (they're what the agent acts on), then by position
+  ranked.sort((a, b) => Number(b.clickable) - Number(a.clickable));
+  ranked.forEach((r, i) => { r.index = i; });
+  return { count: ranked.length, matches: ranked };
+}
+
 async function handleMultiAction(args: Record<string, unknown>) {
   const steps = args.steps as Array<{ op: string; args?: Record<string, unknown> }>;
   if (!Array.isArray(steps) || steps.length < 1 || steps.length > 10) {
@@ -1082,6 +1105,7 @@ const MCP_TOOLS = [
   { name: "mab_wait_for", description: "condition true hone तक poll करो — text/element appear, screen change, ya text clear। Agent का 'ready ho jao' primitive।", inputSchema: { type: "object", required: ["condition"], properties: { condition: { type: "string", enum: ["text", "element", "change", "clear"] }, text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, timeoutMs: { type: "number" }, pollMs: { type: "number" } } } },
   { name: "mab_navigate", description: "App ko friendly name ya package se open करो, settle करो, aur loaded state (summary) verify करो।", inputSchema: { type: "object", required: ["app"], properties: { app: { type: "string" } } } },
   { name: "mab_status", description: "Self-diagnostic — device health, battery, a11y, foreground, version एक ही call में (agent apni readiness check kare)।", inputSchema: { type: "object", properties: {} } },
+  { name: "mab_find_best", description: "Matching elements Ko ranked return करो (clickable-first) — index + ref + bounds se agent correct target confidently choose kare।", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, exact: { type: "boolean" }, maxResults: { type: "number" } } } },
   { name: "mab_multi_op", description: "Device-side batch — nhiều op device पर एक ही कॉल में चलाएँ (hub round-trips के बजाय fastest path, tap+screen+tap एक साथ)।", inputSchema: { type: "object", required: ["steps"], properties: { steps: { type: "array" } } } },
   { name: "mab_screenshot_latest", description: "क्लाउड कैश से नवीनतम स्क्रीनशॉट तुरंत लें (live screen viewing — fastest path, कोई फोन round-trip नहीं)।", inputSchema: { type: "object", properties: {} } },
   { name: "mab_screen_push", description: "फोन से एक स्क्रीनशॉट क्लाउड कैश में डालें (device-side push, live viewer के लिए)।", inputSchema: { type: "object", required: ["base64"], properties: { base64: { type: "string" }, width: { type: "number" }, height: { type: "number" }, via: { type: "string" } } } },
@@ -1239,6 +1263,7 @@ async function callMcpTool(name: string, args: Record<string, unknown>) {
   if (name === "mab_wait_for") return { content: [{ type: "text", text: JSON.stringify(await handleWaitFor(args)) }] };
   if (name === "mab_navigate") return { content: [{ type: "text", text: JSON.stringify(await handleNavigate(args)) }] };
   if (name === "mab_status") return { content: [{ type: "text", text: JSON.stringify(await handleStatus()) }] };
+  if (name === "mab_find_best") return { content: [{ type: "text", text: JSON.stringify(await handleFindBest(args)) }] };
   if (name === "mab_vision") {
     // Unified vision state: screenshot + OCR + screen summary in one tool call
     const shot = await executeOp("screenshot", { maxWidth: 720, quality: 55 });

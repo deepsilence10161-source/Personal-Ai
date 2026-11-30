@@ -738,6 +738,35 @@ async function handleStatus() {
     ready: ping?.ok === true
   };
 }
+async function handleFindBest(args) {
+  const text = args.text ? String(args.text) : "";
+  const desc = args.desc ? String(args.desc) : "";
+  const id = args.id ? String(args.id) : "";
+  if (!text && !desc && !id) throw new HubError(400, "VALIDATION", "find-best \u0915\u0947 \u0932\u093F\u090F text, desc \u092F\u093E id \u0906\u0935\u0936\u094D\u092F\u0915 \u0939\u0948");
+  const f = await executeOp("find", {
+    text: text || void 0,
+    desc: desc || void 0,
+    id: id || void 0,
+    exact: !!args.exact,
+    maxResults: Number(args.maxResults || 30)
+  });
+  const matches = f.matches || [];
+  const ranked = matches.map((m) => ({
+    label: String(m.text || m.desc || m.id || "").slice(0, 80),
+    bounds: m.bounds,
+    ref: m.ref,
+    clickable: !!m.clickable,
+    editable: !!m.editable,
+    class: m.class,
+    x: m.x,
+    y: m.y
+  }));
+  ranked.sort((a, b) => Number(b.clickable) - Number(a.clickable));
+  ranked.forEach((r, i) => {
+    r.index = i;
+  });
+  return { count: ranked.length, matches: ranked };
+}
 async function handleMultiAction(args) {
   const steps = args.steps;
   if (!Array.isArray(steps) || steps.length < 1 || steps.length > 10) {
@@ -964,6 +993,7 @@ const MCP_TOOLS = [
   { name: "mab_wait_for", description: "condition true hone \u0924\u0915 poll \u0915\u0930\u094B \u2014 text/element appear, screen change, ya text clear\u0964 Agent \u0915\u093E 'ready ho jao' primitive\u0964", inputSchema: { type: "object", required: ["condition"], properties: { condition: { type: "string", enum: ["text", "element", "change", "clear"] }, text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, timeoutMs: { type: "number" }, pollMs: { type: "number" } } } },
   { name: "mab_navigate", description: "App ko friendly name ya package se open \u0915\u0930\u094B, settle \u0915\u0930\u094B, aur loaded state (summary) verify \u0915\u0930\u094B\u0964", inputSchema: { type: "object", required: ["app"], properties: { app: { type: "string" } } } },
   { name: "mab_status", description: "Self-diagnostic \u2014 device health, battery, a11y, foreground, version \u090F\u0915 \u0939\u0940 call \u092E\u0947\u0902 (agent apni readiness check kare)\u0964", inputSchema: { type: "object", properties: {} } },
+  { name: "mab_find_best", description: "Matching elements Ko ranked return \u0915\u0930\u094B (clickable-first) \u2014 index + ref + bounds se agent correct target confidently choose kare\u0964", inputSchema: { type: "object", properties: { text: { type: "string" }, desc: { type: "string" }, id: { type: "string" }, exact: { type: "boolean" }, maxResults: { type: "number" } } } },
   { name: "mab_multi_op", description: "Device-side batch \u2014 nhi\u1EC1u op device \u092A\u0930 \u090F\u0915 \u0939\u0940 \u0915\u0949\u0932 \u092E\u0947\u0902 \u091A\u0932\u093E\u090F\u0901 (hub round-trips \u0915\u0947 \u092C\u091C\u093E\u092F fastest path, tap+screen+tap \u090F\u0915 \u0938\u093E\u0925)\u0964", inputSchema: { type: "object", required: ["steps"], properties: { steps: { type: "array" } } } },
   { name: "mab_screenshot_latest", description: "\u0915\u094D\u0932\u093E\u0909\u0921 \u0915\u0948\u0936 \u0938\u0947 \u0928\u0935\u0940\u0928\u0924\u092E \u0938\u094D\u0915\u094D\u0930\u0940\u0928\u0936\u0949\u091F \u0924\u0941\u0930\u0902\u0924 \u0932\u0947\u0902 (live screen viewing \u2014 fastest path, \u0915\u094B\u0908 \u092B\u094B\u0928 round-trip \u0928\u0939\u0940\u0902)\u0964", inputSchema: { type: "object", properties: {} } },
   { name: "mab_screen_push", description: "\u092B\u094B\u0928 \u0938\u0947 \u090F\u0915 \u0938\u094D\u0915\u094D\u0930\u0940\u0928\u0936\u0949\u091F \u0915\u094D\u0932\u093E\u0909\u0921 \u0915\u0948\u0936 \u092E\u0947\u0902 \u0921\u093E\u0932\u0947\u0902 (device-side push, live viewer \u0915\u0947 \u0932\u093F\u090F)\u0964", inputSchema: { type: "object", required: ["base64"], properties: { base64: { type: "string" }, width: { type: "number" }, height: { type: "number" }, via: { type: "string" } } } },
@@ -1118,6 +1148,7 @@ async function callMcpTool(name, args) {
   if (name === "mab_wait_for") return { content: [{ type: "text", text: JSON.stringify(await handleWaitFor(args)) }] };
   if (name === "mab_navigate") return { content: [{ type: "text", text: JSON.stringify(await handleNavigate(args)) }] };
   if (name === "mab_status") return { content: [{ type: "text", text: JSON.stringify(await handleStatus()) }] };
+  if (name === "mab_find_best") return { content: [{ type: "text", text: JSON.stringify(await handleFindBest(args)) }] };
   if (name === "mab_vision") {
     const shot = await executeOp("screenshot", { maxWidth: 720, quality: 55 });
     const [ocrRes, sumRes] = await Promise.all([
