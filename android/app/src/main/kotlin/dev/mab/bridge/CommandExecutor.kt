@@ -770,7 +770,7 @@ object CommandExecutor {
         }
 
         val cacheFile = File(ctx.cacheDir, "mab_pkg_${System.currentTimeMillis()}.apk")
-        val pi = ctx.getSystemService(PackageInstaller::class.java)
+        val pi = ctx.packageManager.getPackageInstaller()
             ?: run {
                 // v2.5.19: PackageInstaller unavailable — fall back to ACTION_VIEW install
                 // (system dialog appears, a11y auto-click handles it).
