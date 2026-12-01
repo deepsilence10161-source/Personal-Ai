@@ -692,9 +692,8 @@ object CommandExecutor {
     }
 
     /** v2.5.22: on-device OCR (vision fallback for apps without accessibility / canvas content).
-     *  Latin-first (smaller/faster model, ideal for English game UI) with Devanagari fallback.
-     *  40s latch for first-time model download. Returns full text + per-block bounding boxes
-     *  for accurate tap targeting on canvas/game screens. */
+     *  Captures a screenshot and runs ML Kit text recognition (Latin + Devanagari).
+     *  40s latch so the first-time ML Kit model download (under heavy game load) can complete. */
     private fun ocr(maxWidth: Int): JSONObject {
         val latch = java.util.concurrent.CountDownLatch(1)
         var out = JSONObject().put("ok", false)
@@ -704,45 +703,31 @@ object CommandExecutor {
                 val b64 = shot?.optString("base64", "") ?: ""
                 if (b64.isEmpty()) {
                     out = JSONObject().put("ok", false).put("error", "screenshot unavailable")
-                    latch.countDown(); return@Thread
+                    latch.countDown()
+                    return@Thread
                 }
                 val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
                 val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: run {
                     out = JSONObject().put("ok", false).put("error", "bitmap decode failed")
-                    latch.countDown(); return@Thread
+                    latch.countDown()
+                    return@Thread
                 }
+                val recognizer: TextRecognizer = TextRecognition.getClient(
+                    DevanagariTextRecognizerOptions.Builder().build()
+                )
                 val image = InputImage.fromBitmap(bmp, 0)
-                fun finish(r: TextRecognizer) {
-                    r.process(image).addOnCompleteListener { task ->
-                        r.close()
+                recognizer.process(image)
+                    .addOnCompleteListener { task ->
+                        recognizer.close()
                         latch.countDown()
                         if (task.isSuccessful) {
-                            val text = task.result.text ?: ""
-                            val blocks = JSONArray()
-                            for (blk in task.result.blocks) {
-                                val bb = blk.boundingBox
-                                val bobj = JSONObject().put("text", blk.text.take(120))
-                                if (bb != null) bobj.put("bounds", "[${bb.left},${bb.top}][${bb.right},${bb.bottom}]")
-                                blocks.put(bobj)
-                            }
-                            out = JSONObject().put("ok", text.isNotEmpty())
-                                .put("text", text.take(4000)).put("blocks", blocks)
+                            out = JSONObject().put("ok", true)
+                                .put("text", task.result.text.take(4000))
                         } else {
-                            out = JSONObject().put("ok", false).put("error", task.exception?.message ?: "ocr failed")
+                            out = JSONObject().put("ok", false)
+                                .put("error", task.exception?.message ?: "ocr failed")
                         }
                     }
-                }
-                try {
-                    // Latin-first: smaller model, faster, downloads quicker on first use
-                    finish(TextRecognition.getClient())
-                } catch (e: Exception) {
-                    try {
-                        finish(TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build()))
-                    } catch (e2: Exception) {
-                        out = JSONObject().put("ok", false).put("error", "ocr init failed: ${e2.message}")
-                        latch.countDown()
-                    }
-                }
             } catch (e: Exception) {
                 out = JSONObject().put("ok", false).put("error", e.message ?: "ocr exception")
                 latch.countDown()
