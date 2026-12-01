@@ -692,14 +692,17 @@ object CommandExecutor {
     }
 
     /** v2.5.22: on-device OCR (vision fallback for apps without accessibility / canvas content).
-     *  Captures a screenshot and runs ML Kit text recognition (Latin + Devanagari).
+     *  Captures a screenshot (MediaProjection -> a11y fallback) and runs ML Kit text recognition.
      *  40s latch so the first-time ML Kit model download (under heavy game load) can complete. */
     private fun ocr(maxWidth: Int): JSONObject {
         val latch = java.util.concurrent.CountDownLatch(1)
         var out = JSONObject().put("ok", false)
         val t = Thread {
             try {
-                val shot = ScreenCapture.latestJson() ?: ScreenCapture.grab(maxWidth, 60)
+                // Same capture fallback chain as the screenshot op: cached -> MediaProjection -> a11y
+                val shot = ScreenCapture.latestJson()
+                    ?: ScreenCapture.grab(maxWidth, 60)
+                    ?: a11yOrNull()?.grabScreenshotA11y(maxWidth, 60)
                 val b64 = shot?.optString("base64", "") ?: ""
                 if (b64.isEmpty()) {
                     out = JSONObject().put("ok", false).put("error", "screenshot unavailable")
