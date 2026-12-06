@@ -727,6 +727,24 @@ class NodeBridgeService : Service() {
      * यह screenshot op के बाद automatic fire करता है, ताकि उपयोगकर्ता/एजेंट
      * /v1/screen/latest से तुरंत (zero round-trip) live screen देख सके।
      */
+    /** v2.5.27: speculative prefetch (research: pattern-prediction prefetch = 20-48% speedup;
+     *  only read-only pre-warm). After EVERY gesture, capture a FRESH frame ~450ms later
+     *  (UI settled) and push it to the hub — so the agent's next LOOK is ZERO round-trips.
+     *  Latest-wins: a newer gesture supersedes any pending push. */
+    private val specPushGen = java.util.concurrent.atomic.AtomicInteger(0)
+    fun scheduleSpeculativePush(delayMs: Long = 450L) {
+        val my = specPushGen.incrementAndGet()
+        workerPool.execute {
+            try { Thread.sleep(delayMs) } catch (_: InterruptedException) { return@execute }
+            if (my != specPushGen.get()) return@execute // superseded by a newer gesture
+            try {
+                val fresh = ScreenCapture.grab(1280, 70, fresh = true) ?: return@execute
+                if (my != specPushGen.get()) return@execute
+                pushScreenshotToCloud(fresh)
+            } catch (_: Exception) {}
+        }
+    }
+
     fun pushScreenshotToCloud(result: JSONObject) {
         val b64 = result.optString("base64")
         if (b64.isBlank()) return

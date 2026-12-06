@@ -740,7 +740,36 @@ object CommandExecutor {
      * real screen coordinate and tap it — the accuracy mechanism from the live-loop
      * spec (never guess coordinates).
      */
+    /** v2.5.27: luma hash (48x96, FNV-1a 32) of the OCR input — key for the OCR result cache. */
+    private fun ocrCacheHash(bmp: Bitmap): Int {
+        return try {
+            val small = Bitmap.createScaledBitmap(bmp, 48, 96, true)
+            val px = IntArray(48 * 96)
+            small.getPixels(px, 0, 48, 0, 0, 48, 96)
+            if (small !== bmp) small.recycle()
+            var hsh = -2128831035
+            for (q in px) {
+                val lum = (((q shr 16 and 255) * 299 + (q shr 8 and 255) * 587 + (q and 255) * 114) shr 10)
+                hsh = (hsh xor (lum and 0xff)) * 16777619
+            }
+            hsh
+        } catch (_: Exception) { 0 }
+    }
+
+    @Volatile private var lastOcrHash = 0
+    @Volatile private var lastOcrResult: JSONObject? = null
+
     private fun ocrFromBitmap(ctx: Context, bmp: Bitmap): JSONObject {
+        // v2.5.27: skip ML Kit entirely when the screen hasn't changed (re-look loops,
+        // wait-for-ocr polls on a static screen → ~0ms instead of a full OCR pass)
+        val cacheKey = ocrCacheHash(bmp)
+        if (cacheKey != 0 && cacheKey == lastOcrHash) {
+            lastOcrResult?.let {
+                val cached = JSONObject(it.toString())
+                cached.put("cached", true)
+                return cached
+            }
+        }
         val latch = java.util.concurrent.CountDownLatch(1)
         var out = JSONObject().put("ok", false)
         try {
@@ -773,13 +802,16 @@ object CommandExecutor {
                                     for (el in line.elements) {
                                         if (words.length() >= maxWords) break
                                         val er = el.boundingBox ?: continue
-                                        words.put(
-                                            JSONObject()
-                                                .put("text", el.text)
-                                                .put("x", er.left).put("y", er.top)
-                                                .put("w", er.width()).put("h", er.height())
-                                                .put("cx", er.centerX()).put("cy", er.centerY())
-                                        )
+                                        val wj = JSONObject()
+                                            .put("text", el.text)
+                                            .put("x", er.left).put("y", er.top)
+                                            .put("w", er.width()).put("h", er.height())
+                                            .put("cx", er.centerX()).put("cy", er.centerY())
+                                        // v2.5.27: ML Kit per-word confidence (0-100) — agent can
+                                        // drop weak matches (<60) to kill false-positive taps
+                                        val ec = el.confidence
+                                        if (ec > 0f) wj.put("conf", Math.round(ec * 100f))
+                                        words.put(wj)
                                     }
                                 }
                             }
@@ -806,6 +838,10 @@ object CommandExecutor {
             return JSONObject().put("ok", false).put("error", e.message ?: "ocr exception")
         }
         latch.await(40, java.util.concurrent.TimeUnit.SECONDS)
+        if (out.optBoolean("ok") && cacheKey != 0) {
+            lastOcrHash = cacheKey
+            lastOcrResult = JSONObject(out.toString())
+        }
         return out
     }
 
@@ -917,7 +953,7 @@ object CommandExecutor {
             if (doTap) {
                 val okTap = a11y().gestureTap(sx, sy)
                 out.put("tapped", okTap)
-                if (okTap && settleMs > 0) Thread.sleep(settleMs)
+                if (okTap && settleMs > 0) settleSmart(settleMs)
             }
         }
         return out
@@ -1278,6 +1314,17 @@ object CommandExecutor {
         }
     }
 
+    /** v2.5.27: event-driven settle (research: quiet-window 200ms = two a11y throttle
+     *  intervals; typical ~350ms vs fixed 500-600ms sleeps, and it waits for the ACTUAL
+     *  event stream to stop instead of guessing). Floor 150ms for tap→UI reaction, then
+     *  quiet window, all capped at capMs — same contract as the old fixed sleep. */
+    private fun settleSmart(capMs: Long) {
+        if (capMs <= 0) return
+        val floor = minOf(150L, capMs)
+        try { Thread.sleep(floor) } catch (_: Exception) {}
+        try { a11y().awaitQuiet(200L, capMs - floor) } catch (_: Exception) {}
+    }
+
     private val streamLock = Any()
     @Volatile private var streamRunning = false
     private var streamThread: Thread? = null
@@ -1423,7 +1470,7 @@ object CommandExecutor {
             "double-tap" -> a11y().gestureDoubleTap(x, y)
             else -> a11y().gestureTap(x, y) // tap (default)
         }
-        try { Thread.sleep(args.optLong("settleMs", 500L).coerceIn(0L, 4000L)) } catch (_: Exception) {}
+        settleSmart(args.optLong("settleMs", 500L).coerceIn(0L, 4000L))
         val summary = screenSummary(120)
         return JSONObject()
             .put("ok", ok)
@@ -1509,7 +1556,7 @@ object CommandExecutor {
 
         // settle + verify locally — v2.5.20 TREE-STATE verify by default (screenshot-free,
         // ~4x faster). Screenshot only when verifyScreenshot=true (visual confirmation needed).
-        try { Thread.sleep(args.optLong("settleMs", 500L).coerceIn(0L, 4000L)) } catch (_: Exception) {}
+        settleSmart(args.optLong("settleMs", 500L).coerceIn(0L, 4000L))
         val summary = screenSummary(args.optInt("maxNodes", 120))
         val verifyObj = JSONObject().put("summary", summary)
         // top actions for agent to act on next (tree-based, no screenshot)

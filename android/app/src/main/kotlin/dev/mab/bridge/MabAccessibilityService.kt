@@ -75,9 +75,25 @@ class MabAccessibilityService : AccessibilityService() {
         } catch (_: Exception) {}
     }
 
+    @Volatile private var lastA11yEventMs = System.currentTimeMillis()
+
+    /** v2.5.27: event-driven quiet window (research: a11y event-throttle = 100ms interval,
+     *  so a 200ms quiet window = two missed intervals = settled, worst case <300ms vs fixed ~600ms
+     *  sleeps). Returns true when no a11y event has arrived for quietMs, false at cap. */
+    fun awaitQuiet(quietMs: Long, capMs: Long): Boolean {
+        if (capMs <= 0) return false
+        val deadline = System.currentTimeMillis() + capMs
+        while (System.currentTimeMillis() < deadline) {
+            if (System.currentTimeMillis() - lastA11yEventMs >= quietMs) return true
+            try { Thread.sleep(20) } catch (_: Exception) { return false }
+        }
+        return false
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         ensureBridgeServiceRunning()
         if (event == null) return
+        lastA11yEventMs = System.currentTimeMillis()
         // v2.4: invalidate tree cache on content changes so reads stay fresh
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
             invalidateTree()
@@ -374,12 +390,15 @@ class MabAccessibilityService : AccessibilityService() {
         // v2.5.21: shorter timeout (3s, was 9s) — gestures complete in <100ms normally;
         // the tree cache (TTL 400ms) handles freshness, so no invalidateTree per-tap.
         val done = latch.await(3, TimeUnit.SECONDS) && ok.get()
+        // v2.5.27: every successful gesture schedules a post-settle fresh capture+push,
+        // making the agent's NEXT observe zero-round-trip (speculative prefetch).
+        if (done) NodeBridgeService.getInstance()?.scheduleSpeculativePush()
         return done
     }
 
-    fun globalBack(): Boolean { val ok = performGlobalAction(GLOBAL_ACTION_BACK); invalidateTree(); return ok }
-    fun globalHome(): Boolean { val ok = performGlobalAction(GLOBAL_ACTION_HOME); invalidateTree(); return ok }
-    fun globalRecents(): Boolean { val ok = performGlobalAction(GLOBAL_ACTION_RECENTS); invalidateTree(); return ok }
+    fun globalBack(): Boolean { val ok = performGlobalAction(GLOBAL_ACTION_BACK); invalidateTree(); if (ok) NodeBridgeService.getInstance()?.scheduleSpeculativePush(); return ok }
+    fun globalHome(): Boolean { val ok = performGlobalAction(GLOBAL_ACTION_HOME); invalidateTree(); if (ok) NodeBridgeService.getInstance()?.scheduleSpeculativePush(); return ok }
+    fun globalRecents(): Boolean { val ok = performGlobalAction(GLOBAL_ACTION_RECENTS); invalidateTree(); if (ok) NodeBridgeService.getInstance()?.scheduleSpeculativePush(); return ok }
     fun globalNotifications(): Boolean { val ok = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS); invalidateTree(); return ok }
     fun globalQuickSettings(): Boolean { val ok = performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS); invalidateTree(); return ok }
     fun globalLock(): Boolean =

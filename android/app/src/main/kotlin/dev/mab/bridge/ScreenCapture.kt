@@ -147,9 +147,10 @@ object ScreenCapture {
         return j
     }
 
-    fun grab(maxWidth: Int, quality: Int): JSONObject? {
-        // 1) Instant: cached frame
-        latestJson()?.let { return it }
+    fun grab(maxWidth: Int, quality: Int, fresh: Boolean = false): JSONObject? {
+        // 1) Instant: cached frame (fresh=true skips it — used by post-gesture
+        //    speculative push where the PRE-tap cached frame would be stale)
+        if (!fresh) latestJson()?.let { return it }
         // 2) One-shot fresh acquisition
         val proj = projection ?: return null
         val svc = NodeBridgeService.getInstance()
