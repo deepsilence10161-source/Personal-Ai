@@ -2,7 +2,10 @@ name: MAB Cloud Relay Keep-Alive
 
 on:
   schedule:
-    - cron: '0 */12 * * *'
+    # v2.5.24: was every 12h — Supabase edge isolates die after ~5 min idle,
+    # so the hub was cold (0.4–2s) on nearly every real call. Ping every 5 min
+    # to keep the isolate warm (warm measured: 0.3–0.9s, target <0.5s).
+    - cron: '*/5 * * * *'
   workflow_dispatch:
 
 jobs:

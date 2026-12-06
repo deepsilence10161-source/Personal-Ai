@@ -393,7 +393,30 @@ object CommandExecutor {
             return result.put("via", via).put("cached", true)
         }
         if (op == "ocr") {
-            return ocr(args.optInt("maxWidth", 480))
+            return ocr(ctx, args.optInt("maxWidth", 720))
+        }
+        if (op == "vision") {
+            // v2.5.24: screenshot + OCR(boxes) + screen-summary in ONE device round-trip.
+            // OCR runs on the SAME frame as the screenshot (single capture = consistent state).
+            val shotRes = exec(
+                ctx, "screenshot",
+                JSONObject().put("maxWidth", args.optInt("maxWidth", 720))
+                    .put("quality", args.optInt("quality", 55))
+            )
+            val ocrRes = try {
+                val b64 = shotRes.optString("base64", "")
+                if (b64.isEmpty()) JSONObject().put("ok", false).put("error", "screenshot unavailable")
+                else {
+                    val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    if (bmp == null) JSONObject().put("ok", false).put("error", "bitmap decode failed")
+                    else ocrFromBitmap(ctx, bmp)
+                }
+            } catch (e: Exception) {
+                JSONObject().put("ok", false).put("error", e.message ?: "ocr exception")
+            }
+            val sumRes = screenSummary(args.optInt("maxNodes", 140))
+            return JSONObject().put("shot", shotRes).put("ocr", ocrRes).put("summary", sumRes)
         }
         if (op == "screen-summary") {
             return screenSummary(args.optInt("maxNodes", 140))
@@ -691,55 +714,93 @@ object CommandExecutor {
         }
     }
 
-    /** v2.5.22: on-device OCR (vision fallback for apps without accessibility / canvas content).
-     *  Captures a screenshot (MediaProjection -> a11y fallback) and runs ML Kit text recognition.
-     *  40s latch so the first-time ML Kit model download (under heavy game load) can complete. */
-    private fun ocr(maxWidth: Int): JSONObject {
+    // v2.5.24: singleton recognizer — reused across OCR calls (bundled model; no per-call reload/close).
+    @Volatile private var ocrRec: TextRecognizer? = null
+    private fun sharedRec(): TextRecognizer = ocrRec ?: synchronized(this) {
+        ocrRec ?: TextRecognition.getClient(
+            DevanagariTextRecognizerOptions.Builder().build()
+        ).also { ocrRec = it }
+    }
+
+    /**
+     * v2.5.24: OCR a decoded bitmap → text + line/word bounding boxes (image coords)
+     * + imgW/imgH + screenW/screenH so the agent can map a label's box center to a
+     * real screen coordinate and tap it — the accuracy mechanism from the live-loop
+     * spec (never guess coordinates).
+     */
+    private fun ocrFromBitmap(ctx: Context, bmp: Bitmap): JSONObject {
         val latch = java.util.concurrent.CountDownLatch(1)
         var out = JSONObject().put("ok", false)
-        val t = Thread {
-            try {
-                // Same capture fallback chain as the screenshot op: cached -> MediaProjection -> a11y
-                val shot = ScreenCapture.latestJson()
-                    ?: ScreenCapture.grab(maxWidth, 60)
-                    ?: a11yOrNull()?.grabScreenshotA11y(maxWidth, 60)
-                val b64 = shot?.optString("base64", "") ?: ""
-                if (b64.isEmpty()) {
-                    out = JSONObject().put("ok", false).put("error", "screenshot unavailable")
+        try {
+            val image = InputImage.fromBitmap(bmp, 0)
+            sharedRec().process(image)
+                .addOnCompleteListener { task ->
                     latch.countDown()
-                    return@Thread
-                }
-                val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
-                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: run {
-                    out = JSONObject().put("ok", false).put("error", "bitmap decode failed")
-                    latch.countDown()
-                    return@Thread
-                }
-                val recognizer: TextRecognizer = TextRecognition.getClient(
-                    DevanagariTextRecognizerOptions.Builder().build()
-                )
-                val image = InputImage.fromBitmap(bmp, 0)
-                recognizer.process(image)
-                    .addOnCompleteListener { task ->
-                        recognizer.close()
-                        latch.countDown()
-                        if (task.isSuccessful) {
+                    if (task.isSuccessful) {
+                        try {
+                            val res = task.result
+                            val lines = JSONArray()
+                            val words = JSONArray()
+                            for (block in res.textBlocks) {
+                                for (line in block.lines) {
+                                    val r = line.boundingBox
+                                    if (r != null) {
+                                        lines.put(
+                                            JSONObject()
+                                                .put("text", line.text)
+                                                .put("x", r.left).put("y", r.top)
+                                                .put("w", r.width()).put("h", r.height())
+                                                .put("cx", r.centerX()).put("cy", r.centerY())
+                                        )
+                                    }
+                                    for (el in line.elements) {
+                                        val er = el.boundingBox ?: continue
+                                        words.put(
+                                            JSONObject()
+                                                .put("text", el.text)
+                                                .put("x", er.left).put("y", er.top)
+                                                .put("w", er.width()).put("h", er.height())
+                                                .put("cx", er.centerX()).put("cy", er.centerY())
+                                        )
+                                    }
+                                }
+                            }
+                            val dm = ctx.resources.displayMetrics
                             out = JSONObject().put("ok", true)
-                                .put("text", task.result.text.take(4000))
-                        } else {
-                            out = JSONObject().put("ok", false)
-                                .put("error", task.exception?.message ?: "ocr failed")
+                                .put("text", res.text.take(4000))
+                                .put("lines", lines)
+                                .put("words", words)
+                                .put("imgW", bmp.width).put("imgH", bmp.height)
+                                .put("screenW", dm.widthPixels).put("screenH", dm.heightPixels)
+                        } catch (e: Exception) {
+                            out = JSONObject().put("ok", false).put("error", e.message ?: "ocr parse failed")
                         }
+                    } else {
+                        out = JSONObject().put("ok", false)
+                            .put("error", task.exception?.message ?: "ocr failed")
                     }
-            } catch (e: Exception) {
-                out = JSONObject().put("ok", false).put("error", e.message ?: "ocr exception")
-                latch.countDown()
-            }
+                }
+        } catch (e: Exception) {
+            return JSONObject().put("ok", false).put("error", e.message ?: "ocr exception")
         }
-        t.isDaemon = true
-        t.start()
         latch.await(40, java.util.concurrent.TimeUnit.SECONDS)
         return out
+    }
+
+    /** v2.5.24: on-device OCR — capture (cached -> MediaProjection -> a11y) then OCR with boxes. */
+    private fun ocr(ctx: Context, maxWidth: Int): JSONObject {
+        // Same capture fallback chain as the screenshot op: cached -> MediaProjection -> a11y
+        val shot = ScreenCapture.latestJson()
+            ?: ScreenCapture.grab(maxWidth, 60)
+            ?: a11yOrNull()?.grabScreenshotA11y(maxWidth, 60)
+        val b64 = shot?.optString("base64", "") ?: ""
+        if (b64.isEmpty()) {
+            return JSONObject().put("ok", false).put("error", "screenshot unavailable")
+        }
+        val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            ?: return JSONObject().put("ok", false).put("error", "bitmap decode failed")
+        return ocrFromBitmap(ctx, bmp)
     }
 
     /**

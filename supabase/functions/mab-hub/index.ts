@@ -1480,12 +1480,21 @@ const TOOL_TO_OP: Record<string, string> = {
 async function buildFullStatus() {
   const dev = await getDeviceRow();
   let livePing: Record<string, unknown> | null = null;
-  try {
-    const t0 = Date.now();
-    const p = await dispatchToPhone("bridge-status", {}, 3000);
-    livePing = { liveConnected: true, rttMs: Date.now() - t0, ...p };
-  } catch {
-    livePing = { liveConnected: false };
+  // v2.5.24 speed: only live-ping the phone when it was seen recently (heartbeats are
+  // every ~25s). A stale/offline device previously stalled this call for the full
+  // 3s dispatch timeout (~3.8s total) — now status returns in <1s with last-known state.
+  const lastSeen = Date.parse(String(dev?.last_seen_at || "")) || 0;
+  const fresh = Date.now() - lastSeen < 45_000;
+  if (fresh) {
+    try {
+      const t0 = Date.now();
+      const p = await dispatchToPhone("bridge-status", {}, 2000);
+      livePing = { liveConnected: true, rttMs: Date.now() - t0, ...p };
+    } catch {
+      livePing = { liveConnected: false };
+    }
+  } else {
+    livePing = { liveConnected: false, stale: true, lastSeenAt: dev?.last_seen_at || null };
   }
   return {
     service: "mab-hub",
@@ -1526,18 +1535,36 @@ async function callMcpTool(name: string, args: Record<string, unknown>) {
   if (name === "mab_macro_delete") return { content: [{ type: "text", text: JSON.stringify(await handleMacroDelete(args)) }] };
   if (name === "mab_social_profiles") return { content: [{ type: "text", text: JSON.stringify(SOCIAL_PROFILES_DOC) }] };
   if (name === "mab_vision") {
-    // Unified vision state: screenshot + OCR + screen summary in one tool call
-    const shot = await executeOp("screenshot", { maxWidth: 720, quality: 55 });
-    const [ocrRes, sumRes] = await Promise.all([
-      executeOp("ocr", {}).catch(() => ({ ok: false, error: "ocr unavailable" })),
-      executeOp("screen-summary", { maxNodes: 140 }).catch(() => ({ ok: false, error: "summary unavailable" })),
-    ]);
-    return {
-      content: [
-        { type: "image", mimeType: "image/jpeg", data: shot.base64 },
-        { type: "text", text: JSON.stringify({ width: shot.width, height: shot.height, via: shot.via, ocr: ocrRes, summary: sumRes }) },
-      ],
-    };
+    // v2.5.24: device-side vision op — screenshot + OCR(boxes) + summary in ONE device RTT
+    // (was 3 RTTs). OCR runs on the same captured frame. Falls back to the 3-call path
+    // when running against an older APK that lacks the vision op.
+    try {
+      const d = await executeOp("vision", { maxWidth: Number(args.maxWidth) || 720, quality: 55 });
+      return {
+        content: [
+          { type: "image", mimeType: "image/jpeg", data: d.shot.base64 },
+          {
+            type: "text",
+            text: JSON.stringify({ width: d.shot.width, height: d.shot.height, via: d.shot.via, ocr: d.ocr, summary: d.summary }),
+          },
+        ],
+      };
+    } catch (e) {
+      const code = e instanceof HubError ? e.code : "";
+      if (code !== "UNKNOWN_OP" && code !== "VALIDATION") throw e;
+      // Old-APK fallback: unified vision state via 3 calls
+      const shot = await executeOp("screenshot", { maxWidth: 720, quality: 55 });
+      const [ocrRes, sumRes] = await Promise.all([
+        executeOp("ocr", { maxWidth: 720 }).catch(() => ({ ok: false, error: "ocr unavailable" })),
+        executeOp("screen-summary", { maxNodes: 140 }).catch(() => ({ ok: false, error: "summary unavailable" })),
+      ]);
+      return {
+        content: [
+          { type: "image", mimeType: "image/jpeg", data: shot.base64 },
+          { type: "text", text: JSON.stringify({ width: shot.width, height: shot.height, via: shot.via, ocr: ocrRes, summary: sumRes }) },
+        ],
+      };
+    }
   }
   if (name === "mab_script") {
     // v2.5.17: device-side script op — entire flow runs on-device in ONE RTT.
