@@ -418,6 +418,18 @@ object CommandExecutor {
             val sumRes = screenSummary(args.optInt("maxNodes", 140))
             return JSONObject().put("shot", shotRes).put("ocr", ocrRes).put("summary", sumRes)
         }
+        // v2.5.25: canvas-native find — OCR text match + box-center tap in ONE round-trip.
+        if (op == "ocr-find") {
+            return ocrFind(ctx, args)
+        }
+        if (op == "wait-for-ocr") {
+            return waitForOcr(ctx, args)
+        }
+        // v2.5.25: pixel-level change detection — works on canvas games where the
+        // a11y tree is empty and screen-fingerprint always hashes the same.
+        if (op == "frame-fingerprint") {
+            return frameFingerprint(args)
+        }
         if (op == "screen-summary") {
             return screenSummary(args.optInt("maxNodes", 140))
         }
@@ -801,6 +813,170 @@ object CommandExecutor {
         val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
             ?: return JSONObject().put("ok", false).put("error", "bitmap decode failed")
         return ocrFromBitmap(ctx, bmp)
+    }
+
+    /**
+     * v2.5.25: OCR find + optional tap — THE canvas-game primitive.
+     * Capture → ML Kit OCR → match line/word (exact > contains > fuzzy) → map box center
+     * from image coords to screen coords → tap. One round-trip, no guessed coordinates.
+     */
+    private fun ocrFind(ctx: Context, args: JSONObject): JSONObject {
+        val needle = args.optString("text").trim()
+        if (needle.isEmpty()) throw OpException("VALIDATION", "ocr-find: text आवश्यक है")
+        val doTap = args.optBoolean("tap", false)
+        val exact = args.optBoolean("exact", false)
+        val settleMs = args.optLong("settleMs", 350L)
+        val maxW = args.optInt("maxWidth", 720)
+        val shot = ScreenCapture.latestJson()
+            ?: ScreenCapture.grab(maxW, 60)
+            ?: a11yOrNull()?.grabScreenshotA11y(maxW, 60)
+        val b64 = shot?.optString("base64", "") ?: ""
+        if (b64.isEmpty()) return JSONObject().put("ok", false).put("error", "screenshot unavailable")
+        val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            ?: return JSONObject().put("ok", false).put("error", "bitmap decode failed")
+        val ocrRes = ocrFromBitmap(ctx, bmp)
+        if (!ocrRes.optBoolean("ok", false)) return ocrRes
+
+        val imgW = ocrRes.optInt("imgW", bmp.width)
+        val imgH = ocrRes.optInt("imgH", bmp.height)
+        val screenW = ocrRes.optInt("screenW", 0)
+        val screenH = ocrRes.optInt("screenH", 0)
+        val nl = needle.lowercase()
+
+        fun score(candidate: String): Int {
+            val c = candidate.trim().lowercase()
+            if (c.isEmpty()) return 0
+            if (exact) return if (c == nl) 3 else 0
+            return when {
+                c == nl -> 3
+                c.contains(nl) -> 2
+                nl.contains(c) && c.length >= 3 -> 1
+                else -> 0
+            }
+        }
+
+        var bestScore = 0
+        var best: JSONObject? = null
+        var bestLevel = ""
+        val lines = ocrRes.optJSONArray("lines")
+        if (lines != null) {
+            for (i in 0 until lines.length()) {
+                val o = lines.getJSONObject(i)
+                val s = score(o.optString("text"))
+                if (s > bestScore) { bestScore = s; best = o; bestLevel = "line" }
+            }
+        }
+        if (bestScore < 3) {
+            val words = ocrRes.optJSONArray("words")
+            if (words != null) {
+                for (i in 0 until words.length()) {
+                    val o = words.getJSONObject(i)
+                    val s = score(o.optString("text"))
+                    if (s > bestScore) { bestScore = s; best = o; bestLevel = "word" }
+                }
+            }
+        }
+
+        val m = best
+        val found = m != null && bestScore > 0
+        val out = JSONObject()
+            .put("ok", true)
+            .put("found", found)
+            .put("imgW", imgW).put("imgH", imgH)
+            .put("screenW", screenW).put("screenH", screenH)
+            .put("ocrText", ocrRes.optString("text", "").take(600))
+        if (found && m != null) {
+            val cx = m.optInt("cx")
+            val cy = m.optInt("cy")
+            val sx = if (imgW > 0 && screenW > 0) cx * screenW / imgW else cx
+            val sy = if (imgH > 0 && screenH > 0) cy * screenH / imgH else cy
+            out.put(
+                "match",
+                JSONObject()
+                    .put("text", m.optString("text"))
+                    .put("level", bestLevel)
+                    .put("score", bestScore)
+                    .put(
+                        "box",
+                        JSONObject().put("x", m.optInt("x")).put("y", m.optInt("y"))
+                            .put("w", m.optInt("w")).put("h", m.optInt("h"))
+                    )
+                    .put("screenX", sx).put("screenY", sy)
+            )
+            if (doTap) {
+                val okTap = a11y().gestureTap(sx, sy)
+                out.put("tapped", okTap)
+                if (okTap && settleMs > 0) Thread.sleep(settleMs)
+            }
+        }
+        return out
+    }
+
+    /** v2.5.25: bounded device-side wait for OCR text — no hub round-trips while polling. */
+    private fun waitForOcr(ctx: Context, args: JSONObject): JSONObject {
+        val timeoutMs = args.optLong("timeoutMs", 8000L)
+        val pollMs = args.optLong("pollMs", 500L)
+        val start = System.currentTimeMillis()
+        var last: JSONObject? = null
+        while (System.currentTimeMillis() - start < timeoutMs) {
+            val probe = JSONObject(args.toString()).put("tap", false)
+            last = ocrFind(ctx, probe)
+            if (last.optBoolean("found", false)) {
+                return last.put("elapsedMs", System.currentTimeMillis() - start).put("waited", true)
+            }
+            if (!last.optBoolean("ok", false)) return last.put("timeout", true)
+            Thread.sleep(pollMs)
+        }
+        return (last ?: JSONObject().put("ok", false).put("error", "ocr unavailable"))
+            .put("found", false)
+            .put("waited", false)
+            .put("timeout", true)
+            .put("elapsedMs", System.currentTimeMillis() - start)
+    }
+
+    @Volatile private var lastFrameHash: String = ""
+
+    /**
+     * v2.5.25: cheap pixel-level fingerprint (48×96 luma FNV-1a). Unlike the a11y-tree
+     * screen-fingerprint, this WORKS on canvas games where the tree is empty.
+     * changed=true means the screen visually moved — the fastest possible re-look.
+     */
+    private fun frameFingerprint(args: JSONObject): JSONObject {
+        val smallW = args.optInt("w", 48)
+        val smallH = args.optInt("h", 96)
+        val shot = ScreenCapture.latestJson()
+            ?: ScreenCapture.grab(160, 40)
+            ?: a11yOrNull()?.grabScreenshotA11y(160, 40)
+        val b64 = shot?.optString("base64", "") ?: ""
+        if (b64.isEmpty()) return JSONObject().put("ok", false).put("error", "screenshot unavailable")
+        val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+        val src = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            ?: return JSONObject().put("ok", false).put("error", "bitmap decode failed")
+        val small = Bitmap.createScaledBitmap(src, smallW, smallH, true)
+        if (small !== src) src.recycle()
+        val px = IntArray(smallW * smallH)
+        small.getPixels(px, 0, smallW, 0, 0, smallW, smallH)
+        small.recycle()
+        var hash = -0x340d631b75dcf785L // FNV-1a 64-bit offset basis
+        for (p in px) {
+            val r = (p shr 16) and 0xFF
+            val g = (p shr 8) and 0xFF
+            val b = p and 0xFF
+            val luma = (r * 3 + g * 6 + b) / 10
+            hash = hash xor luma.toLong()
+            hash *= 0x100000001b3L
+        }
+        val h = java.lang.Long.toHexString(hash)
+        val isFirst = lastFrameHash.isEmpty()
+        val changed = h != lastFrameHash
+        lastFrameHash = h
+        return JSONObject()
+            .put("ok", true)
+            .put("hash", h)
+            .put("changed", changed)
+            .put("first", isFirst)
+            .put("ts", System.currentTimeMillis())
     }
 
     /**
