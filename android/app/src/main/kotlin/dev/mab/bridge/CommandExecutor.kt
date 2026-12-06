@@ -745,6 +745,11 @@ object CommandExecutor {
         var out = JSONObject().put("ok", false)
         try {
             val image = InputImage.fromBitmap(bmp, 0)
+            // v2.5.26 token budgets (Claude Code tool-result-budget pattern): cap payloads
+            // so OCR never blows the agent's context. Full text stays in `text` (4k cap).
+            val maxLines =60
+            val maxWords =150
+            var truncated = false // written in callback, read after latch (happens-before)
             sharedRec().process(image)
                 .addOnCompleteListener { task ->
                     latch.countDown()
@@ -756,7 +761,7 @@ object CommandExecutor {
                             for (block in res.textBlocks) {
                                 for (line in block.lines) {
                                     val r = line.boundingBox
-                                    if (r != null) {
+                                    if (r != null && lines.length() < maxLines) {
                                         lines.put(
                                             JSONObject()
                                                 .put("text", line.text)
@@ -766,6 +771,7 @@ object CommandExecutor {
                                         )
                                     }
                                     for (el in line.elements) {
+                                        if (words.length() >= maxWords) break
                                         val er = el.boundingBox ?: continue
                                         words.put(
                                             JSONObject()
@@ -777,11 +783,15 @@ object CommandExecutor {
                                     }
                                 }
                             }
+                            if (lines.length() >= maxLines || words.length() >= maxWords) {
+                                truncated = true
+                            }
                             val dm = ctx.resources.displayMetrics
                             out = JSONObject().put("ok", true)
                                 .put("text", res.text.take(4000))
                                 .put("lines", lines)
                                 .put("words", words)
+                                .put("truncated", truncated)
                                 .put("imgW", bmp.width).put("imgH", bmp.height)
                                 .put("screenW", dm.widthPixels).put("screenH", dm.heightPixels)
                         } catch (e: Exception) {
