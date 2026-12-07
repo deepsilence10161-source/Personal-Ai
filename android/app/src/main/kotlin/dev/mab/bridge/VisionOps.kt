@@ -36,7 +36,7 @@ object VisionOps {
         fun tap(x: Int, y: Int): Boolean
     }
 
-    internal class Tpl(val bmp: Bitmap, val refW: Int, val refH: Int, val name: String?)
+    class Tpl(val bmp: Bitmap, val refW: Int, val refH: Int, val name: String?)
 
     // ------------------------------------------------------------------
     // Gray + blur + downscale (handoff bug (c): blur both sides, k=3)
