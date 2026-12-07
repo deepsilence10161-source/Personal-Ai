@@ -393,7 +393,7 @@ object CommandExecutor {
             return result.put("via", via).put("cached", true)
         }
         if (op == "ocr") {
-            return ocr(ctx, args.optInt("maxWidth", 720))
+            return ocr(ctx, args)
         }
         if (op == "vision") {
             // v2.5.24: screenshot + OCR(boxes) + screen-summary in ONE device round-trip.
@@ -430,6 +430,15 @@ object CommandExecutor {
         if (op == "frame-fingerprint") {
             return frameFingerprint(args)
         }
+        // v2.5.28 — MAB-HANDOFF P0-1/P1-2/P1-3: device-side vision command layer
+        if (op == "find-image") return VisionOps.findImage(ctx, visionHost, args)
+        if (op == "wait-image") return VisionOps.waitImage(ctx, visionHost, args)
+        if (op == "tap-image") return VisionOps.tapImage(ctx, visionHost, args)
+        if (op == "expect-image") return VisionOps.expectImage(ctx, visionHost, args)
+        if (op == "classify-screen") return VisionOps.classifyScreen(ctx, visionHost, args)
+        if (op == "propose-anchors") return VisionOps.proposeAnchors(ctx, visionHost, args)
+        if (op == "capture-templates") return VisionOps.captureTemplates(ctx, visionHost, args)
+        if (op == "set-states") return VisionOps.setStates(ctx, args)
         if (op == "screen-summary") {
             return screenSummary(args.optInt("maxNodes", 140))
         }
@@ -759,7 +768,7 @@ object CommandExecutor {
     @Volatile private var lastOcrHash = 0
     @Volatile private var lastOcrResult: JSONObject? = null
 
-    private fun ocrFromBitmap(ctx: Context, bmp: Bitmap): JSONObject {
+    private fun ocrFromBitmap(ctx: Context, bmp: Bitmap, lang: String = "auto", mode: String = "text"): JSONObject {
         // v2.5.27: skip ML Kit entirely when the screen hasn't changed (re-look loops,
         // wait-for-ocr polls on a static screen → ~0ms instead of a full OCR pass)
         val cacheKey = ocrCacheHash(bmp)
@@ -826,6 +835,25 @@ object CommandExecutor {
                                 .put("truncated", truncated)
                                 .put("imgW", bmp.width).put("imgH", bmp.height)
                                 .put("screenW", dm.widthPixels).put("screenH", dm.heightPixels)
+                                // v2.5.28 P1-1: lang/mode + blocks alias (handoff shape)
+                                .put("lang", lang)
+                            if (mode == "digits") {
+                                val dw = JSONArray()
+                                for (i in 0 until words.length()) {
+                                    val w = words.optJSONObject(i) ?: continue
+                                    if (w.optString("text").any { it.isDigit() }) dw.put(w)
+                                }
+                                out.put("words", dw)
+                                out.put("text", Regex("\\d+").findAll(res.text).joinToString(" ") { it.value })
+                            }
+                            val blocks = JSONArray()
+                            for (i in 0 until lines.length()) {
+                                val l = lines.optJSONObject(i) ?: continue
+                                val lx = l.optInt("x"); val ly = l.optInt("y")
+                                blocks.put(JSONObject().put("text", l.optString("text"))
+                                    .put("box", JSONArray().put(lx).put(ly).put(lx + l.optInt("w")).put(ly + l.optInt("h"))))
+                            }
+                            out.put("blocks", blocks)
                         } catch (e: Exception) {
                             out = JSONObject().put("ok", false).put("error", e.message ?: "ocr parse failed")
                         }
@@ -846,7 +874,8 @@ object CommandExecutor {
     }
 
     /** v2.5.24: on-device OCR — capture (cached -> MediaProjection -> a11y) then OCR with boxes. */
-    private fun ocr(ctx: Context, maxWidth: Int): JSONObject {
+    private fun ocr(ctx: Context, args: JSONObject): JSONObject {
+        val maxWidth = args.optInt("maxWidth", 720)
         // Same capture fallback chain as the screenshot op: cached -> MediaProjection -> a11y
         val shot = ScreenCapture.latestJson()
             ?: ScreenCapture.grab(maxWidth, 60)
@@ -856,9 +885,20 @@ object CommandExecutor {
             return JSONObject().put("ok", false).put("error", "screenshot unavailable")
         }
         val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
-        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        var bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
             ?: return JSONObject().put("ok", false).put("error", "bitmap decode failed")
-        return ocrFromBitmap(ctx, bmp)
+        // v2.5.28 P1-1: ROI crop (normalised [x0,y0,x1,y1]) before OCR — faster + focused
+        if (args.has("roi")) {
+            val roi = args.optJSONArray("roi")
+            if (roi != null && roi.length() >= 4) {
+                val x0 = (roi.optDouble(0, 0.0) * bmp.width).toInt().coerceIn(0, bmp.width - 2)
+                val y0 = (roi.optDouble(1, 0.0) * bmp.height).toInt().coerceIn(0, bmp.height - 2)
+                val x1 = (roi.optDouble(2, 1.0) * bmp.width).toInt().coerceIn(x0 + 2, bmp.width)
+                val y1 = (roi.optDouble(3, 1.0) * bmp.height).toInt().coerceIn(y0 + 2, bmp.height)
+                bmp = Bitmap.createBitmap(bmp, x0, y0, x1 - x0, y1 - y0)
+            }
+        }
+        return ocrFromBitmap(ctx, bmp, args.optString("lang", "auto"), args.optString("mode", "text"))
     }
 
     /**
@@ -1314,6 +1354,25 @@ object CommandExecutor {
         }
     }
 
+    /** v2.5.28 (handoff P2-3): top clickable/editable labels so NOT_FOUND callers can self-correct. */
+    private fun topLabels(a: MabAccessibilityService, max: Int): String {
+        return try {
+            val snap = a.snapshot(140)
+            val nodes = snap.optJSONArray("nodes") ?: JSONArray()
+            val out = ArrayList<String>()
+            var i = 0
+            while (i < nodes.length() && out.size < max) {
+                val nn = nodes.optJSONObject(i); i++
+                if (nn == null) continue
+                val clickable = nn.optBoolean("clickable", false) || nn.optBoolean("editable", false)
+                if (!clickable) continue
+                val t = (nn.optString("text", "") + " " + nn.optString("desc", "")).trim()
+                if (t.isNotEmpty() && !out.contains(t.take(24))) out.add(t.take(24))
+            }
+            out.joinToString(", ")
+        } catch (_: Exception) { "" }
+    }
+
     /** v2.5.27: event-driven settle (research: quiet-window 200ms = two a11y throttle
      *  intervals; typical ~350ms vs fixed 500-600ms sleeps, and it waits for the ACTUAL
      *  event stream to stop instead of guessing). Floor 150ms for tap→UI reaction, then
@@ -1325,10 +1384,32 @@ object CommandExecutor {
         try { a11y().awaitQuiet(200L, capMs - floor) } catch (_: Exception) {}
     }
 
+    // ---- v2.5.28 vision host (MAB-HANDOFF P0-1) — capture + tap for VisionOps ----
+    private fun shotBitmap(maxWidth: Int, fresh: Boolean): Bitmap? {
+        val j = if (fresh) {
+            ScreenCapture.grab(maxWidth, 75, fresh = true) ?: a11yOrNull()?.grabScreenshotA11y(maxWidth, 75)
+        } else {
+            ScreenCapture.latestJson() ?: ScreenCapture.grab(maxWidth, 75) ?: a11yOrNull()?.grabScreenshotA11y(maxWidth, 75)
+        }
+        val b64 = j?.optString("base64", "") ?: ""
+        if (b64.isEmpty()) return null
+        return try {
+            val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        } catch (_: Exception) { null }
+    }
+    private val visionHost by lazy {
+        object : VisionOps.Host {
+            override fun capture(maxWidth: Int, fresh: Boolean): Bitmap? = shotBitmap(maxWidth, fresh)
+            override fun tap(x: Int, y: Int): Boolean = a11y().gestureTap(x, y)
+        }
+    }
+
     private val streamLock = Any()
     @Volatile private var streamRunning = false
     private var streamThread: Thread? = null
     @Volatile private var streamLastHash: Int? = null
+    @Volatile private var streamLastPushMs = 0L
 
     /** Realtime screen stream — device periodic capture + cloud cache push (near-live viewing). */
     private fun screenStream(ctx: Context, args: JSONObject): JSONObject {
@@ -1355,9 +1436,14 @@ object CommandExecutor {
                         if (shot != null) {
                             // v2.4: change-only push — skip identical frames (saves battery/bandwidth)
                             val hash = shot.hashCode()
+                            val pushNow = System.currentTimeMillis()
                             synchronized(streamLock) {
-                                if (hash != streamLastHash) {
+                                // v2.5.28 P2-1: heartbeat — push even when frame unchanged every 4.5s
+                                // so cloud cachedAt + tree/summary never go stale (change-only push
+                                // left live_screen with tree:null/summary:null on static screens).
+                                if (hash != streamLastHash || pushNow - streamLastPushMs > 4500L) {
                                     streamLastHash = hash
+                                    streamLastPushMs = pushNow
                                     // v2.5.17: push frame + ui-tree + summary together so the agent
                                     // can perceive the FULL world-state from cloud cache (0 RTT).
                                     val tree = a11yOrNull()?.uiTree(200, 20) ?: JSONObject().put("nodes", JSONArray())
@@ -1510,7 +1596,14 @@ object CommandExecutor {
                 info = a.elementInfo(text.ifBlank { null }, desc.ifBlank { null }, id.ifBlank { null }, null, args.optBoolean("exact", false))
                 scrolls++
             }
-            if (info == null) throw OpException("NOT_FOUND", "act: target element न मिली (after $scrolls scrolls)")
+            if (info == null) {
+                val labels = topLabels(a, 10)
+                throw OpException(
+                    "NOT_FOUND",
+                    "act: target element न मिली (after $scrolls scrolls)" +
+                        (if (labels.isNotEmpty()) "\nTop on screen: $labels" else "")
+                )
+            }
             x = info.optInt("x"); y = info.optInt("y")
             label = (info.optString("text", "") + info.optString("desc", "")).take(80)
         } else if (!hasCoords) {

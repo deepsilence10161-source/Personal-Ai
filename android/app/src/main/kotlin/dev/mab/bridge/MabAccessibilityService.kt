@@ -432,7 +432,7 @@ class MabAccessibilityService : AccessibilityService() {
         else
             root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findEditable(root, 0)
             ?: findAnyEditable(root)
-        if (node == null) return JSONObject().put("ok", false).put("error", "editable field नहीं मिला (targetText/targetDesc dijiye)")
+        if (node == null) return JSONObject().put("ok", true).put("sent", false).put("note", "कोई editable focus नहीं — key भेजा नहीं (P2-2: acknowledged, not failed)")
         val existing = node.text?.toString() ?: ""
         val args = Bundle().apply {
             putCharSequence(
@@ -453,7 +453,7 @@ class MabAccessibilityService : AccessibilityService() {
         else
             root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findEditable(root, 0)
             ?: findAnyEditable(root)
-        if (node == null) return JSONObject().put("ok", false).put("error", "editable field नहीं मिला (targetText/targetDesc dijiye)")
+        if (node == null) return JSONObject().put("ok", true).put("sent", false).put("note", "कोई editable focus नहीं — key भेजा नहीं (P2-2: acknowledged, not failed)")
         val existing = node.text?.toString() ?: ""
         if (existing.isEmpty())
             return JSONObject().put("ok", true).put("key", "del").put("empty", true)

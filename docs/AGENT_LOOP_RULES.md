@@ -62,3 +62,12 @@
   coordinate grid sweep mat karo**
 - Known sequence: `mab_multi_action` / `mab_script` (sirf predictable flows)
 - L3 ops: hamesha user confirmation gate ke through
+
+
+## R9 — Canvas/game ladder (MAB-HANDOFF v2.5.28)
+a11y tree empty (games/Flutter/canvas) par **text targeting kabhi try mat karo**:
+1. `mab_classify_screen {profile}` → named state (ff.lobby, ff.room_settings…) — unknown state = handler, NOT guess.
+2. State ke anchors: `mab_wait_image` → `mab_tap_image` (match ≥0.88 hi tap; jitter auto).
+3. Text padhna ho: `mab_ocr {mode:"digits"}` (room-ID) ya plain `mab_ocr`.
+4. Library refresh (game update ke baad): `mab_propose_anchors` → `mab_capture_templates` (flat crops auto-reject).
+5. NEVER blind coordinate tap on a game screen — find-image hi coordinate source hai (safety rule 2).
